@@ -15,6 +15,9 @@ Every session writes into ONE trace source, ``Packet``, and is told apart by
 its name, which becomes the prefix of its two events - so the tree reads
 ``Packet`` -> ``eth0`` -> ``{packets, stats}`` -> fields. That holds on both
 backends: the helper is given the same source name and event prefix.
+
+A remote device's interface is a ``zelos_packet.SshPacketCapture`` instead: the
+host's own tcpdump over ssh, decoded in this process onto that same source.
 """
 
 from __future__ import annotations
