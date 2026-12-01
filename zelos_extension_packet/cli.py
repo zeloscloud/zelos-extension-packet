@@ -171,9 +171,10 @@ def run_app_mode(file: Path | None = None) -> None:
             _fail(str(exc))
         if not interfaces:
             _fail(
-                "Nothing to do: no interfaces are configured and no replay file is set. "
-                "Add an interface (run the 'List interfaces' action to see what this "
-                "machine has), or set 'Replay PCAP File' to decode a capture instead."
+                "Nothing to do: no interfaces or remote devices are configured and no "
+                "replay file is set. Add an interface (run the 'List interfaces' action to "
+                "see what this machine has), add a remote device, or set 'Replay PCAP File' "
+                "to decode a capture instead."
             )
 
     output_file = _resolve_output_file(file)

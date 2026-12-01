@@ -52,10 +52,10 @@ Decoding a file needs no privileges and no NIC:
 zelos extensions start zeloscloud.zelos-extension-packet --config '{"advanced": {"replay_pcap": "capture.pcapng"}}'
 ```
 
-To capture on a remote Linux host over SSH instead, set **Capture On** to **Remote host over SSH**:
+To capture on a remote Linux host over SSH, add it under **Remote Devices**, alone or beside local interfaces:
 
 ```bash
-zelos extensions start zeloscloud.zelos-extension-packet --config '{"interfaces": [{"capture": "Remote host over SSH", "remote_host": "edge-1", "interface": "eth0", "sudo": true}]}'
+zelos extensions start zeloscloud.zelos-extension-packet --config '{"remote_devices": [{"remote_host": "edge-1", "interface": "eth0", "sudo": true}]}'
 ```
 
 - the host needs only its own `tcpdump`, and the machine running the agent only an `ssh` client
@@ -63,7 +63,7 @@ zelos extensions start zeloscloud.zelos-extension-packet --config '{"interfaces"
 - the SSH user must be able to capture: either directly, or with **Use sudo** and passwordless sudo
 - rows carry the remote kernel's timestamps; the SSH session itself is excluded from the capture
 - a lost link reconnects on its own and the capture resumes from there
-- with `advanced.arxml`, one remote capture at a time
+- with `advanced.arxml`, one remote device at a time
 
 Captures appear in the tree under **Packet → your interface → packets**. Drag that node into
 the workspace for a Packet List; drag **stats** for a plot.
@@ -114,15 +114,16 @@ With `advanced.arxml`, SOME/IP payloads decode into the **SOMEIP** source and So
 
 | Setting | Default | |
 | --- | --- | --- |
-| `interfaces[].capture` | `This machine` | Where the interface is: `This machine`, or `Remote host over SSH` |
-| `interfaces[].interface` | – | NIC to capture, on this machine or on the remote host |
-| `interfaces[].name` | interface name; `<host>-<interface>` when remote | Names this capture's branch in the tree |
-| `interfaces[].remote_host` | – | Remote: hostname, IP or `~/.ssh/config` alias |
-| `interfaces[].sudo` | `false` | Remote: run the capture under sudo (passwordless) |
-| `interfaces[].filter` | – | Remote: pcap filter applied on the host, so only matching packets cross the link |
-| `interfaces[].ssh_user`, `ssh_port`, `ssh_key_path` | ssh's own; `22` | Remote: how to log in |
-| `interfaces[].ssh_host_key_policy` | `auto` | Remote: `auto` accepts the host's key and records nothing; `strict` uses `~/.ssh/known_hosts` |
-| `interfaces[].ssh_extra_opts` | – | Remote: extra `ssh` options, e.g. `-J bastion` |
+| `interfaces[].interface` | – | NIC to capture, on the machine running the agent |
+| `interfaces[].name` | interface name | Names this capture's branch in the tree |
+| `remote_devices[].remote_host` | – | Linux host to capture on: hostname, IP or `~/.ssh/config` alias |
+| `remote_devices[].interface` | – | NIC to capture on that host |
+| `remote_devices[].name` | `<host>-<interface>` | Names this capture's branch in the tree |
+| `remote_devices[].sudo` | `false` | Run the capture under sudo (passwordless) |
+| `remote_devices[].filter` | – | pcap filter applied on the host, so only matching packets cross the link |
+| `remote_devices[].ssh_user`, `ssh_port`, `ssh_key_path` | ssh's own; `22` | How to log in |
+| `remote_devices[].ssh_host_key_policy` | `auto` | `auto` accepts the host's key and records nothing; `strict` uses `~/.ssh/known_hosts` |
+| `remote_devices[].ssh_extra_opts` | – | Extra `ssh` options, e.g. `-J bastion` |
 | `advanced.snaplen` | `512`; `1518` with `arxml` or `someip.ports` | Bytes captured per packet, on every interface; raise for full payloads |
 | `advanced.promiscuous` | `false` | Enable for a mirror/SPAN port or tap. This machine's interfaces only |
 | `advanced.buffer_size` | `8388608` | This machine's interfaces only. Raise if `packets_dropped_kernel` climbs in `Packet/<capture>/stats`, which the Packet List shows as Dropped N kernel / M agent |

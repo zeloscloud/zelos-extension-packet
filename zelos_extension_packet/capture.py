@@ -130,11 +130,6 @@ class CaptureDeniedError(RuntimeError):
         self.remediation = remediation
 
 
-#: The `capture` choices of an interface entry.
-CAPTURE_LOCAL = "This machine"
-CAPTURE_SSH = "Remote host over SSH"
-
-
 @dataclass(frozen=True)
 class SshConfig:
     """Where a remote capture runs and how ssh reaches it."""
@@ -254,23 +249,15 @@ def sanitize_capture_name(raw: str) -> str:
     return cleaned or "capture"
 
 
-def _parse_ssh(entry: dict, index: int) -> SshConfig | None:
-    """The entry's remote host, or None for a capture on this machine."""
-    where = str(entry.get("capture") or CAPTURE_LOCAL)
-    if where == CAPTURE_LOCAL:
-        return None
-    if where != CAPTURE_SSH:
-        raise ConfigError(
-            f"interfaces[{index}].capture must be {CAPTURE_LOCAL!r} or {CAPTURE_SSH!r}, "
-            f"got {where!r}"
-        )
+def _parse_ssh(entry: dict, where: str) -> SshConfig:
+    """How ssh reaches a `remote_devices` entry's host."""
 
     def text(key: str) -> str | None:
         return str(entry.get(key) or "").strip() or None
 
     host = text("remote_host")
     if not host:
-        raise ConfigError(f"interfaces[{index}] captures over SSH and is missing 'remote_host'")
+        raise ConfigError(f"{where} is missing 'remote_host'")
     port = entry.get("ssh_port")
     return SshConfig(
         host=host,
@@ -285,7 +272,8 @@ def _parse_ssh(entry: dict, index: int) -> SshConfig | None:
 
 
 def parse_interfaces(config: dict) -> list[InterfaceConfig]:
-    """Turn the `interfaces` array into :class:`InterfaceConfig` values.
+    """Turn the `interfaces` and `remote_devices` arrays into
+    :class:`InterfaceConfig` values, local captures first.
 
     `advanced.snaplen`, `advanced.promiscuous` and `advanced.buffer_size` are
     fanned out to every interface: one byte budget for the whole capture, which
@@ -303,10 +291,6 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
         so a duplicate would fail at Start with a native error naming an event
         rather than here naming the config field that caused it.
     """
-    entries = config.get("interfaces") or []
-    if not isinstance(entries, list):
-        raise ConfigError("'interfaces' must be a list of capture configurations")
-
     advanced = config.get("advanced") or {}
     arxml = any(str(a).strip() for a in advanced.get("arxml") or [])
     payloads = arxml or (advanced.get("someip") or {}).get("ports")
@@ -317,38 +301,33 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
     parsed: list[InterfaceConfig] = []
     seen: dict[str, str] = {}
 
-    for index, entry in enumerate(entries):
-        if not isinstance(entry, dict):
-            raise ConfigError(f"interfaces[{index}] must be an object")
+    for key in ("interfaces", "remote_devices"):
+        entries = config.get(key) or []
+        if not isinstance(entries, list):
+            raise ConfigError(f"'{key}' must be a list of capture configurations")
+        for index, entry in enumerate(entries):
+            where = f"{key}[{index}]"
+            if not isinstance(entry, dict):
+                raise ConfigError(f"{where} must be an object")
 
-        ssh = _parse_ssh(entry, index)
-        interface = str(entry.get("interface") or "").strip()
-        if not interface and ssh:
-            raise ConfigError(
-                f"interfaces[{index}] is missing 'interface', the interface on {ssh.host}"
-            )
-        if not interface:
-            raise ConfigError(
-                f"interfaces[{index}] is missing 'interface'. Run the "
-                "'List interfaces' action to see the interfaces available on "
-                "the machine running the agent."
-            )
+            ssh = _parse_ssh(entry, where) if key == "remote_devices" else None
+            interface = str(entry.get("interface") or "").strip()
+            if not interface and ssh:
+                raise ConfigError(f"{where} is missing 'interface', the interface on {ssh.host}")
+            if not interface:
+                raise ConfigError(
+                    f"{where} is missing 'interface'. Run the "
+                    "'List interfaces' action to see the interfaces available on "
+                    "the machine running the agent."
+                )
 
-        default_name = f"{ssh.host}-{interface}" if ssh else interface
-        raw_name = str(entry.get("name") or "").strip() or default_name
-        name = sanitize_capture_name(raw_name)
-        if name != raw_name:
-            logger.info("Capture name %r sanitized to %r", raw_name, name)
+            default_name = f"{ssh.host}-{interface}" if ssh else interface
+            raw_name = str(entry.get("name") or "").strip() or default_name
+            name = sanitize_capture_name(raw_name)
+            if name != raw_name:
+                logger.info("Capture name %r sanitized to %r", raw_name, name)
 
-        if name in seen:
-            raise ConfigError(
-                f"Duplicate capture name {name!r} (interfaces {seen[name]!r} "
-                f"and {interface!r}). Give each interface a unique 'name'."
-            )
-        seen[name] = interface
-
-        parsed.append(
-            InterfaceConfig(
+            cfg = InterfaceConfig(
                 interface=interface,
                 name=name,
                 snaplen=snaplen,
@@ -356,14 +335,20 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
                 buffer_size=buffer_size,
                 ssh=ssh,
             )
-        )
+            if name in seen:
+                raise ConfigError(
+                    f"Duplicate capture name {name!r} (interfaces {seen[name]!r} "
+                    f"and {cfg.label!r}). Give each capture a unique 'name'."
+                )
+            seen[name] = cfg.label
+            parsed.append(cfg)
 
     remote = [cfg.label for cfg in parsed if cfg.ssh]
     if arxml and len(remote) > 1:
         # Each remote capture decodes in this process and registers the ARXML's
         # events on the one SOMEIP / PDU source; the second registration fails.
         raise ConfigError(
-            f"ARXML decode works with one SSH capture at a time, and {len(remote)} are "
+            f"ARXML decode works with one remote device at a time, and {len(remote)} are "
             f"configured ({', '.join(remote)}). Keep one, or clear 'ARXML Files'."
         )
     return parsed
