@@ -77,56 +77,67 @@ class TestSchemaDefaults:
         assert "Dropped N kernel / M agent" in description
 
 
-class TestRemoteDevices:
-    ENTRY = {"remote_host": "edge-1", "interface": "eth0"}
+def device(host: str = "edge-1", *interfaces: dict, **settings) -> dict:
+    return {
+        "remote_host": host,
+        "interfaces": list(interfaces) or [{"interface": "eth0"}],
+        **settings,
+    }
 
-    def test_a_remote_device_validates_and_parses_after_the_local_interfaces(self, tmp_path: Path):
-        config = load(
-            tmp_path,
-            {
-                "interfaces": [{"interface": "en0"}],
-                "remote_devices": [{**self.ENTRY, "sudo": True}],
-            },
+
+class TestRemoteDevices:
+    def test_a_hosts_interfaces_parse_after_the_local_ones_with_its_settings(self, tmp_path: Path):
+        host = device(
+            "edge-1", {"interface": "eth0"}, {"interface": "can0", "filter": "arp"}, sudo=True
         )
-        local, remote = parse_interfaces(config)
+        config = load(tmp_path, {"interfaces": [{"interface": "en0"}], "remote_devices": [host]})
+        local, eth, can = parse_interfaces(config)
         assert local.ssh is None and local.name == "en0"
-        assert remote.name == "edge-1-eth0" and remote.label == "edge-1:eth0"
-        assert (remote.ssh.host, remote.ssh.port, remote.ssh.host_key_policy, remote.ssh.sudo) == (
-            "edge-1",
+        assert (eth.name, eth.label, can.name) == ("edge-1-eth0", "edge-1:eth0", "edge-1-can0")
+        assert (eth.ssh.port, eth.ssh.host_key_policy, eth.ssh.sudo, eth.ssh.filter) == (
             22,
             "auto",
             True,
+            None,
         )
+        assert (can.ssh.sudo, can.ssh.filter) == (True, "arp")
 
     def test_remote_devices_alone_are_a_capture(self):
-        [remote] = parse_interfaces({"remote_devices": [self.ENTRY]})
+        [remote] = parse_interfaces({"remote_devices": [device()]})
         assert remote.label == "edge-1:eth0"
 
-    def test_a_remote_device_without_a_host_is_refused(self, tmp_path: Path):
-        with pytest.raises(Exception, match="remote_host"):
-            load(tmp_path, {"remote_devices": [{"interface": "eth0"}]})
-        with pytest.raises(ConfigError, match="remote_host"):
-            parse_interfaces({"remote_devices": [{"interface": "eth0"}]})
+    @pytest.mark.parametrize(
+        ("entry", "missing"),
+        [
+            ({"interfaces": [{"interface": "eth0"}]}, "remote_host"),
+            ({"remote_host": "edge-1"}, "interfaces"),
+            ({"remote_host": "edge-1", "interfaces": []}, "interfaces"),
+            ({"remote_host": "edge-1", "interfaces": [{}]}, "interface"),
+        ],
+    )
+    def test_an_incomplete_remote_device_is_refused(self, tmp_path: Path, entry, missing):
+        with pytest.raises(ConfigError, match=missing):
+            parse_interfaces({"remote_devices": [entry]})
+        with pytest.raises(Exception):  # noqa: B017 - the SDK's own validation error
+            load(tmp_path, {"remote_devices": [entry]})
 
-    def test_arxml_with_two_remote_devices_is_refused(self):
-        entries = [self.ENTRY, {**self.ENTRY, "remote_host": "edge-2"}]
+    def test_arxml_with_two_remote_interfaces_is_refused(self):
         arxml = {"advanced": {"arxml": ["a.arxml"]}}
-        with pytest.raises(ConfigError, match="one remote device at a time"):
-            parse_interfaces({"remote_devices": entries, **arxml})
-        one = {"interfaces": [{"interface": "en0"}], "remote_devices": entries[:1], **arxml}
+        two = device("edge-1", {"interface": "eth0"}, {"interface": "eth1"})
+        with pytest.raises(ConfigError, match="one remote interface at a time"):
+            parse_interfaces({"remote_devices": [two], **arxml})
+        one = {"interfaces": [{"interface": "en0"}], "remote_devices": [device()], **arxml}
         assert len(parse_interfaces(one)) == 2
 
-    def test_names_are_unique_across_both_lists(self):
-        entries = [self.ENTRY, {**self.ENTRY, "remote_host": "edge-2"}]
-        configs = parse_interfaces(
-            {"interfaces": [{"interface": "eth0"}], "remote_devices": entries}
-        )
+    def test_names_are_unique_across_local_and_every_host(self):
+        hosts = [device("edge-1"), device("edge-2")]
+        configs = parse_interfaces({"interfaces": [{"interface": "eth0"}], "remote_devices": hosts})
         assert [c.name for c in configs] == ["eth0", "edge-1-eth0", "edge-2-eth0"]
         with pytest.raises(ConfigError, match="Duplicate capture name"):
             parse_interfaces(
                 {
                     "interfaces": [{"interface": "eth0"}],
-                    "remote_devices": [{**self.ENTRY, "name": "eth0"}],
+                    "remote_devices": [device("edge-1", {"interface": "eth0", "name": "eth0"})],
                 }
             )
 

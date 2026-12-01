@@ -42,7 +42,7 @@
     "remote_devices": {
       "type": "array",
       "title": "Remote Devices",
-      "description": "Linux hosts to capture on over SSH, one entry per host and interface, in parallel with the Interfaces above. The capture runs on the host with its own tcpdump and decodes here: nothing is installed there, and this machine needs only an ssh client and key or agent authentication. Rows carry the remote kernel's timestamps.",
+      "description": "Linux hosts to capture on over SSH, one entry per host with the interfaces to capture there, in parallel with the Interfaces above. The capture runs on the host with its own tcpdump and decodes here: nothing is installed there, and this machine needs only an ssh client and key or agent authentication. Rows carry the remote kernel's timestamps.",
       "items": {
         "title": "Remote Device",
         "type": "object",
@@ -52,30 +52,46 @@
             "title": "Remote Host",
             "description": "Hostname or IP of the Linux host to capture on, reached over SSH (may be a ~/.ssh/config alias)."
           },
-          "interface": {
-            "type": "string",
-            "title": "Interface",
-            "description": "Interface name on the remote host (eth0, enp3s0, can0, ...). 'any' is not supported.",
-            "ui:placeholder": "eth0"
-          },
-          "name": {
-            "type": "string",
-            "title": "Name",
-            "description": "Names this capture's branch in the signal tree. Defaults to <host>-<interface>. Dots, colons, '@' and '/' are replaced with '_' because they are catalog path separators. Every capture shares the one 'Packet' source, so each name must be unique across Interfaces and Remote Devices.",
-            "ui:placeholder": "defaults to <host>-<interface>"
+          "interfaces": {
+            "type": "array",
+            "title": "Interfaces",
+            "description": "Interfaces of this host to capture, in parallel. Each is its own capture and its own SSH session.",
+            "minItems": 1,
+            "items": {
+              "title": "Interface",
+              "type": "object",
+              "properties": {
+                "interface": {
+                  "type": "string",
+                  "title": "Interface",
+                  "description": "Interface name on the remote host (eth0, enp3s0, can0, ...). 'any' is not supported.",
+                  "ui:placeholder": "eth0"
+                },
+                "name": {
+                  "type": "string",
+                  "title": "Name",
+                  "description": "Names this capture's branch in the signal tree. Defaults to <host>-<interface>. Dots, colons, '@' and '/' are replaced with '_' because they are catalog path separators. Every capture shares the one 'Packet' source, so each name must be unique across Interfaces and every Remote Device.",
+                  "ui:placeholder": "defaults to <host>-<interface>"
+                },
+                "filter": {
+                  "type": "string",
+                  "title": "Capture Filter",
+                  "description": "Optional. A pcap filter expression (for example 'udp port 30490' or 'not port 443'), applied on the remote host so only matching packets cross the link. The SSH session carrying the capture is always excluded.",
+                  "ui:placeholder": "all packets"
+                }
+              },
+              "required": [
+                "interface"
+              ]
+            },
+            "default": []
           },
           "sudo": {
             "type": "boolean",
             "title": "Use sudo",
-            "description": "Run the remote capture under sudo. Needs passwordless sudo for the SSH user on the host. Leave off when that user can already capture.",
+            "description": "Run the remote captures under sudo. Needs passwordless sudo for the SSH user on the host. Leave off when that user can already capture.",
             "default": false,
             "ui:widget": "toggle"
-          },
-          "filter": {
-            "type": "string",
-            "title": "Capture Filter",
-            "description": "Optional. A pcap filter expression (for example 'udp port 30490' or 'not port 443'), applied on the remote host so only matching packets cross the link. The SSH session carrying the capture is always excluded.",
-            "ui:placeholder": "all packets"
           },
           "ssh_user": {
             "type": "string",
@@ -114,7 +130,7 @@
         },
         "required": [
           "remote_host",
-          "interface"
+          "interfaces"
         ]
       },
       "default": []

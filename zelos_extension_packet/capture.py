@@ -249,30 +249,57 @@ def sanitize_capture_name(raw: str) -> str:
     return cleaned or "capture"
 
 
-def _parse_ssh(entry: dict, where: str) -> SshConfig:
-    """How ssh reaches a `remote_devices` entry's host."""
+def _text(entry: dict, key: str) -> str | None:
+    return str(entry.get(key) or "").strip() or None
 
-    def text(key: str) -> str | None:
-        return str(entry.get(key) or "").strip() or None
 
-    host = text("remote_host")
-    if not host:
-        raise ConfigError(f"{where} is missing 'remote_host'")
-    port = entry.get("ssh_port")
+def _capture_entries(config: dict) -> list[tuple[str, dict, dict | None]]:
+    """Every capture entry as (where, entry, host): `interfaces` first with no
+    host, then each `remote_devices` host's own `interfaces`."""
+
+    def entries(holder: dict, key: str) -> list:
+        found = holder.get(key) or []
+        if not isinstance(found, list):
+            raise ConfigError(f"'{key}' must be a list")
+        return found
+
+    def objects(found: list, where: str) -> list[tuple[str, dict]]:
+        for index, entry in enumerate(found):
+            if not isinstance(entry, dict):
+                raise ConfigError(f"{where}[{index}] must be an object")
+        return [(f"{where}[{index}]", entry) for index, entry in enumerate(found)]
+
+    flat = [
+        (where, entry, None)
+        for where, entry in objects(entries(config, "interfaces"), "interfaces")
+    ]
+    for where, host in objects(entries(config, "remote_devices"), "remote_devices"):
+        if not _text(host, "remote_host"):
+            raise ConfigError(f"{where} is missing 'remote_host'")
+        captures = objects(entries(host, "interfaces"), f"{where}.interfaces")
+        if not captures:
+            raise ConfigError(f"{where} ({_text(host, 'remote_host')}) lists no interfaces")
+        flat += [(inner, entry, host) for inner, entry in captures]
+    return flat
+
+
+def _parse_ssh(host: dict, entry: dict) -> SshConfig:
+    """How ssh reaches a remote device, and this interface's filter there."""
+    port = host.get("ssh_port")
     return SshConfig(
-        host=host,
-        user=text("ssh_user"),
+        host=_text(host, "remote_host"),
+        user=_text(host, "ssh_user"),
         port=22 if port is None else port,
-        key_path=text("ssh_key_path"),
-        host_key_policy=text("ssh_host_key_policy") or "auto",
-        extra_opts=text("ssh_extra_opts"),
-        sudo=bool(entry.get("sudo", False)),
-        filter=text("filter"),
+        key_path=_text(host, "ssh_key_path"),
+        host_key_policy=_text(host, "ssh_host_key_policy") or "auto",
+        extra_opts=_text(host, "ssh_extra_opts"),
+        sudo=bool(host.get("sudo", False)),
+        filter=_text(entry, "filter"),
     )
 
 
 def parse_interfaces(config: dict) -> list[InterfaceConfig]:
-    """Turn the `interfaces` and `remote_devices` arrays into
+    """Turn `interfaces` and each `remote_devices` host's `interfaces` into
     :class:`InterfaceConfig` values, local captures first.
 
     `advanced.snaplen`, `advanced.promiscuous` and `advanced.buffer_size` are
@@ -301,54 +328,45 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
     parsed: list[InterfaceConfig] = []
     seen: dict[str, str] = {}
 
-    for key in ("interfaces", "remote_devices"):
-        entries = config.get(key) or []
-        if not isinstance(entries, list):
-            raise ConfigError(f"'{key}' must be a list of capture configurations")
-        for index, entry in enumerate(entries):
-            where = f"{key}[{index}]"
-            if not isinstance(entry, dict):
-                raise ConfigError(f"{where} must be an object")
-
-            ssh = _parse_ssh(entry, where) if key == "remote_devices" else None
-            interface = str(entry.get("interface") or "").strip()
-            if not interface and ssh:
-                raise ConfigError(f"{where} is missing 'interface', the interface on {ssh.host}")
-            if not interface:
-                raise ConfigError(
-                    f"{where} is missing 'interface'. Run the "
-                    "'List interfaces' action to see the interfaces available on "
-                    "the machine running the agent."
-                )
-
-            default_name = f"{ssh.host}-{interface}" if ssh else interface
-            raw_name = str(entry.get("name") or "").strip() or default_name
-            name = sanitize_capture_name(raw_name)
-            if name != raw_name:
-                logger.info("Capture name %r sanitized to %r", raw_name, name)
-
-            cfg = InterfaceConfig(
-                interface=interface,
-                name=name,
-                snaplen=snaplen,
-                promiscuous=promiscuous,
-                buffer_size=buffer_size,
-                ssh=ssh,
+    for where, entry, host in _capture_entries(config):
+        ssh = _parse_ssh(host, entry) if host else None
+        interface = _text(entry, "interface")
+        if not interface and ssh:
+            raise ConfigError(f"{where} is missing 'interface', the interface on {ssh.host}")
+        if not interface:
+            raise ConfigError(
+                f"{where} is missing 'interface'. Run the "
+                "'List interfaces' action to see the interfaces available on "
+                "the machine running the agent."
             )
-            if name in seen:
-                raise ConfigError(
-                    f"Duplicate capture name {name!r} (interfaces {seen[name]!r} "
-                    f"and {cfg.label!r}). Give each capture a unique 'name'."
-                )
-            seen[name] = cfg.label
-            parsed.append(cfg)
+
+        raw_name = _text(entry, "name") or (f"{ssh.host}-{interface}" if ssh else interface)
+        name = sanitize_capture_name(raw_name)
+        if name != raw_name:
+            logger.info("Capture name %r sanitized to %r", raw_name, name)
+
+        cfg = InterfaceConfig(
+            interface=interface,
+            name=name,
+            snaplen=snaplen,
+            promiscuous=promiscuous,
+            buffer_size=buffer_size,
+            ssh=ssh,
+        )
+        if name in seen:
+            raise ConfigError(
+                f"Duplicate capture name {name!r} (interfaces {seen[name]!r} "
+                f"and {cfg.label!r}). Give each capture a unique 'name'."
+            )
+        seen[name] = cfg.label
+        parsed.append(cfg)
 
     remote = [cfg.label for cfg in parsed if cfg.ssh]
     if arxml and len(remote) > 1:
         # Each remote capture decodes in this process and registers the ARXML's
         # events on the one SOMEIP / PDU source; the second registration fails.
         raise ConfigError(
-            f"ARXML decode works with one remote device at a time, and {len(remote)} are "
+            f"ARXML decode works with one remote interface at a time, and {len(remote)} are "
             f"configured ({', '.join(remote)}). Keep one, or clear 'ARXML Files'."
         )
     return parsed
