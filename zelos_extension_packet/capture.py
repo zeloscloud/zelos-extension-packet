@@ -358,6 +358,14 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
             )
         )
 
+    remote = [cfg.label for cfg in parsed if cfg.ssh]
+    if arxml and len(remote) > 1:
+        # Each remote capture decodes in this process and registers the ARXML's
+        # events on the one SOMEIP / PDU source; the second registration fails.
+        raise ConfigError(
+            f"ARXML decode works with one SSH capture at a time, and {len(remote)} are "
+            f"configured ({', '.join(remote)}). Keep one, or clear 'ARXML Files'."
+        )
     return parsed
 
 

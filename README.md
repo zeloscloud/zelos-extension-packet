@@ -58,12 +58,12 @@ To capture on a remote Linux host over SSH instead, set **Capture On** to **Remo
 zelos extensions start zeloscloud.zelos-extension-packet --config '{"interfaces": [{"capture": "Remote host over SSH", "remote_host": "edge-1", "interface": "eth0", "sudo": true}]}'
 ```
 
-- the host runs its own `tcpdump`; nothing is installed there, and the machine running the agent needs only an `ssh` client
-- authentication is by key or ssh agent; a password prompt cannot be answered
+- the host needs only its own `tcpdump`, and the machine running the agent only an `ssh` client
+- authentication is by key or ssh agent
 - the SSH user must be able to capture: either directly, or with **Use sudo** and passwordless sudo
 - rows carry the remote kernel's timestamps; the SSH session itself is excluded from the capture
-- a lost link reconnects on its own; packets during the gap are not captured
-- no capture rights are needed on the machine running the agent
+- a lost link reconnects on its own and the capture resumes from there
+- with `advanced.arxml`, one remote capture at a time
 
 Captures appear in the tree under **Packet → your interface → packets**. Drag that node into
 the workspace for a Packet List; drag **stats** for a plot.

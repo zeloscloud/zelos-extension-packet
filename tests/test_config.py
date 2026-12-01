@@ -102,6 +102,22 @@ class TestSshInterface:
         with pytest.raises(ConfigError, match="remote_host"):
             parse_interfaces({"interfaces": [entry]})
 
+    def test_arxml_with_two_remote_captures_is_refused(self):
+        entries = [self.ENTRY, {**self.ENTRY, "remote_host": "edge-2"}]
+        with pytest.raises(ConfigError, match="one SSH capture at a time"):
+            parse_interfaces({"interfaces": entries, "advanced": {"arxml": ["a.arxml"]}})
+        assert (
+            len(
+                parse_interfaces(
+                    {
+                        "interfaces": entries[:1] + [{"interface": "en0"}],
+                        "advanced": {"arxml": ["a.arxml"]},
+                    }
+                )
+            )
+            == 2
+        )
+
     def test_the_same_interface_on_two_hosts_gets_two_names(self):
         configs = parse_interfaces(
             {
