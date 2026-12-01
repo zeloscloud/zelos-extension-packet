@@ -3,7 +3,7 @@
   "type": "object",
   "additionalProperties": false,
   "title": "Packet Configuration",
-  "description": "Pick the interfaces to capture, save, then start. Everything else is under Advanced and has defaults that suit most captures. Live capture needs a one-time grant on the machine running the agent; run the Check permissions action first. Decoding a pcap file needs no privileges at all.",
+  "description": "Pick the interfaces to capture, save, then start. An interface is on the machine running the agent, or on a remote Linux host reached over SSH. Everything else is under Advanced and has defaults that suit most captures. Live capture on this machine needs a one-time grant; run the Check permissions action first. Decoding a pcap file needs no privileges at all.",
   "ui:options": {
     "autoconfig": "Packet/auto_config"
   },
@@ -11,31 +11,133 @@
     "interfaces": {
       "type": "array",
       "title": "Interfaces",
-      "description": "Interfaces to capture from, in parallel. They share the one 'Packet' trace source and appear side by side under it, one branch per capture. The capture settings below apply to every one of them. Leave empty when using Replay PCAP File.",
+      "description": "Interfaces to capture from, in parallel. They share the one 'Packet' trace source and appear side by side under it, one branch per capture. Leave empty when using Replay PCAP File.",
       "items": {
         "title": "Interface",
         "type": "object",
         "properties": {
-          "interface": {
+          "capture": {
             "type": "string",
-            "title": "Interface",
-            "description": "Network interface to capture on (eth0, en0, wlan0, lo, ...). Choose from the machine running the agent, or type a name.",
-            "ui:widget": "action-choices",
-            "ui:placeholder": "eth0",
-            "ui:options": {
-              "action": "Packet/list_interfaces"
-            }
+            "title": "Capture On",
+            "description": "This machine is the one running the agent. Remote host over SSH captures on a Linux host with that host's own tcpdump and decodes here: nothing is installed there, and this machine needs only an ssh client and key or agent authentication. Rows carry the remote kernel's timestamps.",
+            "enum": [
+              "This machine",
+              "Remote host over SSH"
+            ],
+            "default": "This machine"
           },
           "name": {
             "type": "string",
             "title": "Name",
-            "description": "Names this capture's branch in the signal tree. Defaults to the interface name, which is usually what you want. Dots, colons, '@' and '/' are replaced with '_' because they are catalog path separators, so a VLAN device eth0.100 becomes eth0_100. Every capture shares the one 'Packet' source, so each name must be unique.",
+            "description": "Names this capture's branch in the signal tree. Defaults to the interface name, or <host>-<interface> for a remote capture. Dots, colons, '@' and '/' are replaced with '_' because they are catalog path separators, so a VLAN device eth0.100 becomes eth0_100. Every capture shares the one 'Packet' source, so each name must be unique.",
             "ui:placeholder": "defaults to the interface name"
           }
         },
         "required": [
           "interface"
-        ]
+        ],
+        "ui:order": [
+          "capture",
+          "remote_host",
+          "interface",
+          "name",
+          "*"
+        ],
+        "dependencies": {
+          "capture": {
+            "oneOf": [
+              {
+                "properties": {
+                  "capture": {
+                    "enum": [
+                      "This machine"
+                    ]
+                  },
+                  "interface": {
+                    "type": "string",
+                    "title": "Interface",
+                    "description": "Network interface to capture on (eth0, en0, wlan0, lo, ...). Choose from the machine running the agent, or type a name.",
+                    "ui:widget": "action-choices",
+                    "ui:placeholder": "eth0",
+                    "ui:options": {
+                      "action": "Packet/list_interfaces"
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "capture": {
+                    "enum": [
+                      "Remote host over SSH"
+                    ]
+                  },
+                  "remote_host": {
+                    "type": "string",
+                    "title": "Remote Host",
+                    "description": "Hostname or IP of the Linux host to capture on, reached over SSH (may be a ~/.ssh/config alias)."
+                  },
+                  "interface": {
+                    "type": "string",
+                    "title": "Remote Interface",
+                    "description": "Interface name on the remote host (eth0, enp3s0, can0, ...). 'any' is not supported.",
+                    "ui:placeholder": "eth0"
+                  },
+                  "sudo": {
+                    "type": "boolean",
+                    "title": "Use sudo",
+                    "description": "Run the remote capture under sudo. Needs passwordless sudo for the SSH user on the host. Leave off when that user can already capture.",
+                    "default": false,
+                    "ui:widget": "toggle"
+                  },
+                  "filter": {
+                    "type": "string",
+                    "title": "Capture Filter",
+                    "description": "Optional. A pcap filter expression (for example 'udp port 30490' or 'not port 443'), applied on the remote host so only matching packets cross the link. The SSH session carrying the capture is always excluded.",
+                    "ui:placeholder": "all packets"
+                  },
+                  "ssh_user": {
+                    "type": "string",
+                    "title": "SSH User",
+                    "description": "Username for the SSH connection (optional; falls back to your ssh config / current user)"
+                  },
+                  "ssh_port": {
+                    "type": "integer",
+                    "title": "SSH Port",
+                    "description": "TCP port for the SSH connection",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "default": 22
+                  },
+                  "ssh_key_path": {
+                    "type": "string",
+                    "title": "SSH Key File",
+                    "description": "Path to a private key file for SSH authentication (optional)",
+                    "ui:widget": "file-picker"
+                  },
+                  "ssh_host_key_policy": {
+                    "type": "string",
+                    "title": "SSH Host Key Policy",
+                    "description": "How to treat the remote host's SSH host key. 'auto' trusts whatever key the host presents and records nothing, so a reimaged host (which comes back with a new key) reconnects with no manual step. 'strict' uses your own ~/.ssh/known_hosts: an unknown or changed key is reported and the capture does not start.",
+                    "enum": [
+                      "auto",
+                      "strict"
+                    ],
+                    "default": "auto"
+                  },
+                  "ssh_extra_opts": {
+                    "type": "string",
+                    "title": "SSH Extra Options",
+                    "description": "Additional ssh command-line options, space-separated (e.g. -J bastion). Placed before the options above; ssh honours the first -o it sees, so these win over the settings above."
+                  }
+                },
+                "required": [
+                  "remote_host"
+                ]
+              }
+            ]
+          }
+        }
       },
       "default": []
     },
@@ -60,14 +162,14 @@
         "promiscuous": {
           "type": "boolean",
           "title": "Promiscuous Mode",
-          "description": "Capture every frame on the segment, not just frames addressed to this host, on every interface. Off by default: on a switched network it mostly adds noise, and some drivers and VM NICs lose throughput sharply in promiscuous mode. Turn it on when capturing from a mirror/SPAN port or a tap.",
+          "description": "Capture every frame on the segment, not just frames addressed to this host, on every interface of this machine. Off by default: on a switched network it mostly adds noise, and some drivers and VM NICs lose throughput sharply in promiscuous mode. Turn it on when capturing from a mirror/SPAN port or a tap. A remote capture leaves the mode to the remote host.",
           "default": false,
           "ui:widget": "toggle"
         },
         "buffer_size": {
           "type": "integer",
           "title": "Kernel Buffer Size (bytes)",
-          "description": "Kernel capture buffer, per interface. Larger buffers absorb bursts without kernel drops, at the cost of RAM. Raise this if kernel drops climb: packets_dropped_kernel in the capture's stats in the tree (Packet/<capture>/stats), which the Packet List shows as Dropped N kernel / M agent.",
+          "description": "Kernel capture buffer, per interface of this machine; a remote capture uses the remote host's own. Larger buffers absorb bursts without kernel drops, at the cost of RAM. Raise this if kernel drops climb: packets_dropped_kernel in the capture's stats in the tree (Packet/<capture>/stats), which the Packet List shows as Dropped N kernel / M agent.",
           "default": 8388608,
           "minimum": 65536,
           "maximum": 268435456

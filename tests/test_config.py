@@ -55,9 +55,12 @@ class TestSchemaDefaults:
             load(tmp_path, {"exclude_agent_traffic": False})
         assert "exclude_agent_traffic" in str(excinfo.value)
 
-    def test_an_interface_entry_carries_only_its_identity(self, tmp_path: Path):
+    def test_an_interface_entry_saved_before_capture_on_existed_is_this_machine(
+        self, tmp_path: Path
+    ):
         config = load(tmp_path, {"interfaces": [{"interface": "eth0"}]})
-        assert config["interfaces"][0] == {"interface": "eth0"}
+        assert config["interfaces"][0] == {"interface": "eth0", "capture": "This machine"}
+        assert parse_interfaces(config) == parse_interfaces({"interfaces": [{"interface": "eth0"}]})
 
     def test_replay_pcap_is_optional_and_absent_by_default(self, tmp_path: Path):
         assert not load(tmp_path, {}).get("replay_pcap")
@@ -75,6 +78,41 @@ class TestSchemaDefaults:
         assert "packets_dropped_kernel in the capture's stats" in description
         assert "(Packet/<capture>/stats)" in description
         assert "Dropped N kernel / M agent" in description
+
+
+class TestSshInterface:
+    ENTRY = {"capture": "Remote host over SSH", "remote_host": "edge-1", "interface": "eth0"}
+
+    def test_a_remote_entry_validates_and_parses_beside_a_local_one(self, tmp_path: Path):
+        config = load(
+            tmp_path, {"interfaces": [{"interface": "en0"}, {**self.ENTRY, "sudo": True}]}
+        )
+        local, remote = parse_interfaces(config)
+        assert local.ssh is None and local.name == "en0"
+        assert remote.name == "edge-1-eth0" and remote.label == "edge-1:eth0"
+        assert (remote.ssh.host, remote.ssh.port, remote.ssh.host_key_policy, remote.ssh.sudo) == (
+            "edge-1",
+            22,
+            "auto",
+            True,
+        )
+
+    def test_a_remote_entry_without_a_host_is_refused(self):
+        entry = {"capture": "Remote host over SSH", "interface": "eth0"}
+        with pytest.raises(ConfigError, match="remote_host"):
+            parse_interfaces({"interfaces": [entry]})
+
+    def test_the_same_interface_on_two_hosts_gets_two_names(self):
+        configs = parse_interfaces(
+            {
+                "interfaces": [
+                    self.ENTRY,
+                    {**self.ENTRY, "remote_host": "edge-2"},
+                    {"interface": "eth0"},
+                ]
+            }
+        )
+        assert [c.name for c in configs] == ["edge-1-eth0", "edge-2-eth0", "eth0"]
 
 
 class TestParseInterfaces:

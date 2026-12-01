@@ -118,7 +118,7 @@ def _run_sessions(sessions: list[CaptureSession]) -> None:
                 if session.name in ended or not (reason := session.failure()):
                     continue
                 ended.add(session.name)
-                message = f"Capture on {session.config.interface} ended: {reason}"
+                message = f"Capture on {session.config.label} ended: {reason}"
                 if len(ended) == len(started):
                     # Nothing left to capture: the caller logs this and exits non-zero.
                     raise RuntimeError(f"{message}. Capture has stopped on all interfaces.")
@@ -242,9 +242,10 @@ def run_app_mode(file: Path | None = None) -> None:
         # supervisor does not restart on crash, so this message is the fix.
         logger.error("%s\n\n%s", exc, exc.remediation)
         sys.exit(1)
-    except (ValueError, RuntimeError) as exc:
-        # A typo'd interface (InterfaceNotFoundError, a ValueError) or a native
-        # capture failure (RuntimeError): one legible line, not a traceback.
+    except (ValueError, RuntimeError, PermissionError) as exc:
+        # A typo'd interface (InterfaceNotFoundError, a ValueError), a native
+        # capture failure (RuntimeError) or a remote host's refusal
+        # (PermissionError): one legible line, not a traceback.
         _fail(str(exc))
     finally:
         packet_actions.CAPTURES.clear()
@@ -416,7 +417,7 @@ def capture_cmd(
             _run_sessions(sessions)
     except CaptureDeniedError as exc:
         raise click.ClickException(f"{exc}\n\n{exc.remediation}") from exc
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, PermissionError) as exc:
         # Same one-line failure as app mode: a typo'd interface must not print
         # a traceback. ClickException is this command's `_fail`.
         raise click.ClickException(str(exc)) from exc

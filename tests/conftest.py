@@ -256,6 +256,70 @@ class FakeDecoder:
         self.flushed = True
 
 
+class FakeSshCapture:
+    """The real ``zelos_packet.SshPacketCapture`` signature, spelled out for the
+    same reason as `FakeCapture`. Never runs ssh."""
+
+    instances: list[FakeSshCapture] = []
+    is_active = True
+    error = None
+
+    def __init__(
+        self,
+        host,
+        interface,
+        *,
+        ssh_user=None,
+        ssh_port=22,
+        ssh_key_path=None,
+        ssh_host_key_policy="auto",
+        ssh_extra_opts=None,
+        sudo=False,
+        filter=None,
+        snaplen=0,
+        stats_interval=1.0,
+        source_name="Packet",
+        name=None,
+        log_frames=True,
+        stored_frame_bytes=256,
+        source=None,
+        someip_sd_port=None,
+        someip_ports=None,
+        doip_port=None,
+        arxml=None,
+        goose=False,
+        scl=None,
+        v2g=False,
+        tls_keylog=None,
+    ):
+        self.kwargs = {k: v for k, v in locals().items() if k != "self"}
+        self.started = self.stopped = False
+        FakeSshCapture.instances.append(self)
+
+    def start(self) -> None:
+        if self.kwargs["host"] == "refused":
+            raise FakeCapturePermissionError(
+                "ssh capture refused:eth0: sudo was refused on refused"
+            )
+        self.started = True
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def stats(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            packets_read=7,
+            bytes_read=700,
+            packets_truncated=0,
+            kernel_packets=None,
+            kernel_drops=None,
+            reconnects=1,
+            connected=True,
+        )
+
+    metrics = FakeCapture.metrics
+
+
 class FakeCapturePermissionError(PermissionError):
     """Stands in for `zelos_packet.CapturePermissionError`, which subclasses
     `PermissionError` in the real package."""
@@ -323,6 +387,7 @@ def make_fake_module(
     )
     return SimpleNamespace(
         PacketCapture=capture_cls,
+        SshPacketCapture=FakeSshCapture,
         PacketDecoder=FakeDecoder,
         CapturePermissionError=FakeCapturePermissionError,
         InterfaceNotFoundError=FakeInterfaceNotFoundError,
@@ -349,6 +414,7 @@ def install_fake(
     from zelos_extension_packet import capture as capture_mod
 
     FakeCapture.instances.clear()
+    FakeSshCapture.instances.clear()
     capture_cls.backend = backend
     module = make_fake_module(capture_cls=capture_cls, interfaces=interfaces, backend=backend)
     monkeypatch.setattr(pkg, "module", lambda: module)

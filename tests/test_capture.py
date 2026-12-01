@@ -12,10 +12,12 @@ from zelos_extension_packet import capture as capture_mod
 from zelos_extension_packet.agent_filter import AgentEndpoint
 from zelos_extension_packet.capture import (
     METRICS_FIELDS,
+    SSH_STATS_FIELDS,
     STATS_FIELDS,
     CaptureDeniedError,
     CaptureSession,
     InterfaceConfig,
+    SshConfig,
     builtin_grant_instructions,
     capture_grant_instructions,
     probe_permissions,
@@ -24,6 +26,7 @@ from zelos_extension_packet.capture import (
 from .conftest import (
     FAKE_REMEDIATION,
     FakeCapture,
+    FakeSshCapture,
     ensure_sdk_init,
     install_fake,
     needs_real_packet,
@@ -369,6 +372,59 @@ class TestRemediationText:
         # Including Windows, which has no live capture in this release.
         for system in ("Linux", "Darwin", "Windows"):
             assert "Replay PCAP File" in builtin_grant_instructions(system=system)
+
+
+class TestSshCapture:
+    def ssh_session(self, host: str = "edge-1", **ssh) -> CaptureSession:
+        cfg = InterfaceConfig(
+            interface="eth0", name="edge-1-eth0", snaplen=1518, ssh=SshConfig(host=host, **ssh)
+        )
+        return CaptureSession(cfg, endpoint=ENDPOINT, stored_frame_bytes=64)
+
+    def test_the_remote_settings_and_the_shared_source_reach_the_capture(self, fake_packet):
+        s = self.ssh_session(user="pi", port=2222, sudo=True, filter="udp port 30490")
+        s.start()
+        assert FakeCapture.instances == []
+        [capture] = FakeSshCapture.instances
+        assert capture.started
+        kwargs = capture.kwargs
+        assert (kwargs["host"], kwargs["interface"], kwargs["name"]) == (
+            "edge-1",
+            "eth0",
+            "edge-1-eth0",
+        )
+        assert (kwargs["ssh_user"], kwargs["ssh_port"]) == ("pi", 2222)
+        assert (kwargs["sudo"], kwargs["filter"]) == (True, "udp port 30490")
+        assert (kwargs["snaplen"], kwargs["stored_frame_bytes"]) == (1518, 64)
+        # The decode runs in this process, on the one shared source.
+        assert kwargs["source"].name == "Packet"
+
+    def test_stats_are_the_remote_captures_own(self, fake_packet):
+        s = self.ssh_session()
+        s.start()
+        stats = s.stats()
+        assert (stats["remote_host"], stats["interface"]) == ("edge-1", "eth0")
+        assert (stats["packets_read"], stats["reconnects"], stats["connected"]) == (7, 1, True)
+        # Unknown, not zero.
+        assert stats["kernel_drops"] is None
+        assert "decode_stall_ms" not in stats
+
+    def test_a_remote_refusal_is_not_given_the_local_grant(self, fake_packet):
+        with pytest.raises(PermissionError, match="sudo was refused") as raised:
+            self.ssh_session(host="refused").start()
+        assert not isinstance(raised.value, CaptureDeniedError)
+
+    @needs_real_packet
+    def test_ssh_kwargs_bind_to_the_real_constructor(self):
+        import inspect
+
+        import zelos_packet
+
+        ensure_sdk_init()
+        kwargs = self.ssh_session(user="pi").ssh_kwargs()
+        inspect.signature(zelos_packet.SshPacketCapture).bind(**kwargs)
+        for field in SSH_STATS_FIELDS:
+            assert field in zelos_packet.SshCaptureStats.__dataclass_fields__
 
 
 class TestRealPackageContract:
