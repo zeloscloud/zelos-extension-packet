@@ -7,6 +7,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from zelos_packet.remote_devices import RemoteInterface
 
 from zelos_extension_packet import capture as capture_mod
 from zelos_extension_packet.agent_filter import AgentEndpoint
@@ -17,7 +18,6 @@ from zelos_extension_packet.capture import (
     CaptureDeniedError,
     CaptureSession,
     InterfaceConfig,
-    SshConfig,
     builtin_grant_instructions,
     capture_grant_instructions,
     probe_permissions,
@@ -376,13 +376,12 @@ class TestRemediationText:
 
 class TestSshCapture:
     def ssh_session(self, host: str = "edge-1", **ssh) -> CaptureSession:
-        cfg = InterfaceConfig(
-            interface="eth0", name="edge-1-eth0", snaplen=1518, ssh=SshConfig(host=host, **ssh)
-        )
+        remote = RemoteInterface(host=host, interface="eth0", name="edge-1-eth0", **ssh)
+        cfg = InterfaceConfig(interface="eth0", name="edge-1-eth0", snaplen=1518, remote=remote)
         return CaptureSession(cfg, endpoint=ENDPOINT, stored_frame_bytes=64)
 
     def test_the_remote_settings_and_the_shared_source_reach_the_capture(self, fake_packet):
-        s = self.ssh_session(user="pi", port=2222, sudo=True, filter="udp port 30490")
+        s = self.ssh_session(ssh_user="pi", ssh_port=2222, sudo=True, filter="udp port 30490")
         s.start()
         assert FakeCapture.instances == []
         [capture] = FakeSshCapture.instances
@@ -421,7 +420,7 @@ class TestSshCapture:
         import zelos_packet
 
         ensure_sdk_init()
-        kwargs = self.ssh_session(user="pi").ssh_kwargs()
+        kwargs = self.ssh_session(ssh_user="pi").ssh_kwargs()
         inspect.signature(zelos_packet.SshPacketCapture).bind(**kwargs)
         for field in SSH_STATS_FIELDS:
             assert field in zelos_packet.SshCaptureStats.__dataclass_fields__

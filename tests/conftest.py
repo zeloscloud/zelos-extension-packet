@@ -283,6 +283,8 @@ class FakeSshCapture:
         log_frames=True,
         stored_frame_bytes=256,
         source=None,
+        signal_source=None,
+        pdu_source=None,
         someip_sd_port=None,
         someip_ports=None,
         doip_port=None,

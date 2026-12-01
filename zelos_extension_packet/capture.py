@@ -134,37 +134,11 @@ class CaptureDeniedError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class SshConfig:
-    """Where a remote capture runs and how ssh reaches it."""
-
-    host: str
-    user: str | None = None
-    port: int = 22
-    key_path: str | None = None
-    host_key_policy: str = "auto"
-    extra_opts: str | None = None
-    sudo: bool = False
-    filter: str | None = None
-
-    def kwargs(self) -> dict[str, Any]:
-        """The `SshPacketCapture` keyword arguments."""
-        return {
-            "ssh_user": self.user,
-            "ssh_port": self.port,
-            "ssh_key_path": self.key_path,
-            "ssh_host_key_policy": self.host_key_policy,
-            "ssh_extra_opts": self.extra_opts,
-            "sudo": self.sudo,
-            "filter": self.filter,
-        }
-
-
-@dataclass(frozen=True)
 class InterfaceConfig:
     """One capture target, with every default already applied.
 
-    With `ssh`, `interface` is on that host; `promiscuous` and `buffer_size`
-    are the local capture's and do not apply.
+    With `remote` (a `zelos_packet.RemoteInterface`), `interface` is on that
+    host; `promiscuous` and `buffer_size` are the local capture's and do not apply.
     """
 
     interface: str
@@ -172,12 +146,12 @@ class InterfaceConfig:
     snaplen: int = DEFAULT_SNAPLEN
     promiscuous: bool = DEFAULT_PROMISCUOUS
     buffer_size: int = DEFAULT_BUFFER_SIZE
-    ssh: SshConfig | None = None
+    remote: Any = None
 
     @property
     def label(self) -> str:
         """The target as messages name it."""
-        return f"{self.ssh.host}:{self.interface}" if self.ssh else self.interface
+        return self.remote.label if self.remote else self.interface
 
 
 @dataclass(frozen=True)
@@ -252,53 +226,20 @@ def sanitize_capture_name(raw: str) -> str:
     return cleaned or "capture"
 
 
-def _text(entry: dict, key: str) -> str | None:
-    return str(entry.get(key) or "").strip() or None
+def _remote_interfaces(config: dict) -> list[Any]:
+    """The `remote_devices` section as `zelos_packet.RemoteInterface` values.
 
+    The section's schema and parsing are the package's, shared with every
+    extension that captures through it.
+    """
+    if not config.get("remote_devices"):
+        return []
+    from zelos_packet.remote_devices import RemoteDeviceConfigError, parse_remote_devices
 
-def _capture_entries(config: dict) -> list[tuple[str, dict, dict | None]]:
-    """Every capture entry as (where, entry, host): `interfaces` first with no
-    host, then each `remote_devices` host's own `interfaces`."""
-
-    def entries(holder: dict, key: str) -> list:
-        found = holder.get(key) or []
-        if not isinstance(found, list):
-            raise ConfigError(f"'{key}' must be a list")
-        return found
-
-    def objects(found: list, where: str) -> list[tuple[str, dict]]:
-        for index, entry in enumerate(found):
-            if not isinstance(entry, dict):
-                raise ConfigError(f"{where}[{index}] must be an object")
-        return [(f"{where}[{index}]", entry) for index, entry in enumerate(found)]
-
-    flat = [
-        (where, entry, None)
-        for where, entry in objects(entries(config, "interfaces"), "interfaces")
-    ]
-    for where, host in objects(entries(config, "remote_devices"), "remote_devices"):
-        if not _text(host, "remote_host"):
-            raise ConfigError(f"{where} is missing 'remote_host'")
-        captures = objects(entries(host, "interfaces"), f"{where}.interfaces")
-        if not captures:
-            raise ConfigError(f"{where} ({_text(host, 'remote_host')}) lists no interfaces")
-        flat += [(inner, entry, host) for inner, entry in captures]
-    return flat
-
-
-def _parse_ssh(host: dict, entry: dict) -> SshConfig:
-    """How ssh reaches a remote device, and this interface's filter there."""
-    port = host.get("ssh_port")
-    return SshConfig(
-        host=_text(host, "remote_host"),
-        user=_text(host, "ssh_user"),
-        port=22 if port is None else port,
-        key_path=_text(host, "ssh_key_path"),
-        host_key_policy=_text(host, "ssh_host_key_policy") or "auto",
-        extra_opts=_text(host, "ssh_extra_opts"),
-        sudo=bool(host.get("sudo", False)),
-        filter=_text(entry, "filter"),
-    )
+    try:
+        return parse_remote_devices(config["remote_devices"])
+    except RemoteDeviceConfigError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def parse_interfaces(config: dict) -> list[InterfaceConfig]:
@@ -321,6 +262,10 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
         so a duplicate would fail at Start with a native error naming an event
         rather than here naming the config field that caused it.
     """
+    entries = config.get("interfaces") or []
+    if not isinstance(entries, list):
+        raise ConfigError("'interfaces' must be a list of capture configurations")
+
     advanced = config.get("advanced") or {}
     arxml = any(str(a).strip() for a in advanced.get("arxml") or [])
     payloads = arxml or (advanced.get("someip") or {}).get("ports")
@@ -328,22 +273,25 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
     promiscuous = bool(advanced.get("promiscuous", DEFAULT_PROMISCUOUS))
     buffer_size = int(advanced.get("buffer_size") or DEFAULT_BUFFER_SIZE)
 
-    parsed: list[InterfaceConfig] = []
-    seen: dict[str, str] = {}
+    # (interface, configured or default name, remote)
+    targets: list[tuple[str, str, Any]] = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ConfigError(f"interfaces[{index}] must be an object")
 
-    for where, entry, host in _capture_entries(config):
-        ssh = _parse_ssh(host, entry) if host else None
-        interface = _text(entry, "interface")
-        if not interface and ssh:
-            raise ConfigError(f"{where} is missing 'interface', the interface on {ssh.host}")
+        interface = str(entry.get("interface") or "").strip()
         if not interface:
             raise ConfigError(
-                f"{where} is missing 'interface'. Run the "
+                f"interfaces[{index}] is missing 'interface'. Run the "
                 "'List interfaces' action to see the interfaces available on "
                 "the machine running the agent."
             )
+        targets.append((interface, str(entry.get("name") or "").strip() or interface, None))
+    targets += [(remote.interface, remote.name, remote) for remote in _remote_interfaces(config)]
 
-        raw_name = _text(entry, "name") or (f"{ssh.host}-{interface}" if ssh else interface)
+    parsed: list[InterfaceConfig] = []
+    seen: dict[str, str] = {}
+    for interface, raw_name, remote in targets:
         name = sanitize_capture_name(raw_name)
         if name != raw_name:
             logger.info("Capture name %r sanitized to %r", raw_name, name)
@@ -354,7 +302,7 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
             snaplen=snaplen,
             promiscuous=promiscuous,
             buffer_size=buffer_size,
-            ssh=ssh,
+            remote=remote,
         )
         if name in seen:
             raise ConfigError(
@@ -363,15 +311,6 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
             )
         seen[name] = cfg.label
         parsed.append(cfg)
-
-    remote = [cfg.label for cfg in parsed if cfg.ssh]
-    if arxml and len(remote) > 1:
-        # Each remote capture decodes in this process and registers the ARXML's
-        # events on the one SOMEIP / PDU source; the second registration fails.
-        raise ConfigError(
-            f"ARXML decode works with one remote interface at a time, and {len(remote)} are "
-            f"configured ({', '.join(remote)}). Keep one, or clear 'ARXML Files'."
-        )
     return parsed
 
 
@@ -691,18 +630,22 @@ class CaptureSession:
     def ssh_kwargs(self) -> dict[str, Any]:
         """Arguments handed to ``SshPacketCapture``.
 
-        The decode runs in this process, so the shared source is handed over.
-        The agent exclusion is the local capture's: the remote capture excludes
-        its own ssh session instead.
+        The decode runs in this process, so the shared sources are handed over:
+        with ARXML, every remote capture decodes into the one `SOMEIP` and the
+        one `PDU` source. The agent exclusion is the local capture's: the remote
+        capture excludes its own ssh session instead.
         """
-        ssh = self.config.ssh
+
+        def signals(kind: str) -> Any:
+            return make_signal_source(kind) if self.autoeth.arxml else None
+
         return {
-            "host": ssh.host,
-            "interface": self.config.interface,
-            **ssh.kwargs(),
+            **self.config.remote.capture_kwargs(),
             "snaplen": self.config.snaplen,
             "name": self.config.name,
             "source": make_trace_source(),
+            "signal_source": signals(SOMEIP_SOURCE_NAME),
+            "pdu_source": signals(PDU_SOURCE_NAME),
             "log_frames": self.log_frames,
             "stored_frame_bytes": self.stored_frame_bytes,
             **self.autoeth.kwargs(),
@@ -723,8 +666,8 @@ class CaptureSession:
             PACKET_SOURCE_NAME,
             self.config.name,
             self.config.snaplen,
-            self.config.ssh.sudo,
-            self.config.ssh.filter or "-",
+            self.config.remote.sudo,
+            self.config.remote.filter or "-",
         )
 
     def start(self) -> None:
@@ -742,7 +685,7 @@ class CaptureSession:
         behind its own SDK connection, and passing a source here is a hard error
         so it cannot look like silent data loss.
         """
-        if self.config.ssh:
+        if self.config.remote:
             return self._start_ssh()
         try:
             module = pkg.module()
@@ -792,13 +735,13 @@ class CaptureSession:
         metrics = cap.metrics()
         return {
             "interface": self.config.interface,
-            **({"remote_host": self.config.ssh.host} if self.config.ssh else {}),
+            **({"remote_host": self.config.remote.host} if self.config.remote else {}),
             "name": self.name,
             "running": bool(getattr(cap, "is_active", True)),
             "error": getattr(cap, "error", None),
             **{
                 field: getattr(stats, field)
-                for field in (SSH_STATS_FIELDS if self.config.ssh else STATS_FIELDS)
+                for field in (SSH_STATS_FIELDS if self.config.remote else STATS_FIELDS)
             },
             "metrics": {field: getattr(metrics, field) for field in METRICS_FIELDS},
         }
@@ -808,7 +751,7 @@ class CaptureSession:
         cap = self._capture
         if cap is None or getattr(cap, "is_active", True):
             return None
-        ended = "the remote capture ended" if self.config.ssh else "the capture helper exited"
+        ended = "the remote capture ended" if self.config.remote else "the capture helper exited"
         return getattr(cap, "error", None) or ended
 
     def stop(self) -> None:

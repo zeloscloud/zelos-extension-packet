@@ -92,15 +92,20 @@ class TestRemoteDevices:
         )
         config = load(tmp_path, {"interfaces": [{"interface": "en0"}], "remote_devices": [host]})
         local, eth, can = parse_interfaces(config)
-        assert local.ssh is None and local.name == "en0"
+        assert local.remote is None and local.name == "en0"
         assert (eth.name, eth.label, can.name) == ("edge-1-eth0", "edge-1:eth0", "edge-1-can0")
-        assert (eth.ssh.port, eth.ssh.host_key_policy, eth.ssh.sudo, eth.ssh.filter) == (
+        assert (
+            eth.remote.ssh_port,
+            eth.remote.ssh_host_key_policy,
+            eth.remote.sudo,
+            eth.remote.filter,
+        ) == (
             22,
             "auto",
             True,
             None,
         )
-        assert (can.ssh.sudo, can.ssh.filter) == (True, "arp")
+        assert (can.remote.sudo, can.remote.filter) == (True, "arp")
 
     def test_remote_devices_alone_are_a_capture(self):
         [remote] = parse_interfaces({"remote_devices": [device()]})
@@ -121,13 +126,11 @@ class TestRemoteDevices:
         with pytest.raises(Exception):  # noqa: B017 - the SDK's own validation error
             load(tmp_path, {"remote_devices": [entry]})
 
-    def test_arxml_with_two_remote_interfaces_is_refused(self):
-        arxml = {"advanced": {"arxml": ["a.arxml"]}}
-        two = device("edge-1", {"interface": "eth0"}, {"interface": "eth1"})
-        with pytest.raises(ConfigError, match="one remote interface at a time"):
-            parse_interfaces({"remote_devices": [two], **arxml})
-        one = {"interfaces": [{"interface": "en0"}], "remote_devices": [device()], **arxml}
-        assert len(parse_interfaces(one)) == 2
+    def test_the_section_is_the_packages_own(self):
+        from zelos_packet.remote_devices import REMOTE_DEVICES_SCHEMA
+
+        schema = json.loads(SCHEMA_PATH.read_text())
+        assert schema["properties"]["remote_devices"] == REMOTE_DEVICES_SCHEMA
 
     def test_names_are_unique_across_local_and_every_host(self):
         hosts = [device("edge-1"), device("edge-2")]

@@ -63,7 +63,6 @@ zelos extensions start zeloscloud.zelos-extension-packet --config '{"remote_devi
 - the SSH user must be able to capture: either directly, or with **Use sudo** and passwordless sudo
 - rows carry the remote kernel's timestamps; the SSH session itself is excluded from the capture
 - a lost link reconnects on its own and the capture resumes from there
-- with `advanced.arxml`, one remote interface at a time
 
 Captures appear in the tree under **Packet → your interface → packets**. Drag that node into
 the workspace for a Packet List; drag **stats** for a plot.
