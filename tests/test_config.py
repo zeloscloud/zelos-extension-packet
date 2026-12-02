@@ -90,7 +90,9 @@ class TestRemoteDevices:
         host = device(
             "edge-1", {"interface": "eth0"}, {"interface": "can0", "filter": "arp"}, sudo=True
         )
-        config = load(tmp_path, {"interfaces": [{"interface": "en0"}], "remote_devices": [host]})
+        config = load(
+            tmp_path, {"interfaces": [{"interface": "en0"}], "advanced": {"remote_devices": [host]}}
+        )
         local, eth, can = parse_interfaces(config)
         assert local.remote is None and local.name == "en0"
         assert (eth.name, eth.label, can.name) == ("edge-1-eth0", "edge-1:eth0", "edge-1-can0")
@@ -108,7 +110,7 @@ class TestRemoteDevices:
         assert (can.remote.sudo, can.remote.filter) == (True, "arp")
 
     def test_remote_devices_alone_are_a_capture(self):
-        [remote] = parse_interfaces({"remote_devices": [device()]})
+        [remote] = parse_interfaces({"advanced": {"remote_devices": [device()]}})
         assert remote.label == "edge-1:eth0"
 
     @pytest.mark.parametrize(
@@ -122,25 +124,32 @@ class TestRemoteDevices:
     )
     def test_an_incomplete_remote_device_is_refused(self, tmp_path: Path, entry, missing):
         with pytest.raises(ConfigError, match=missing):
-            parse_interfaces({"remote_devices": [entry]})
+            parse_interfaces({"advanced": {"remote_devices": [entry]}})
         with pytest.raises(Exception):  # noqa: B017 - the SDK's own validation error
-            load(tmp_path, {"remote_devices": [entry]})
+            load(tmp_path, {"advanced": {"remote_devices": [entry]}})
 
     def test_the_section_is_the_packages_own(self):
         from zelos_packet.remote_devices import REMOTE_DEVICES_SCHEMA
 
         schema = json.loads(SCHEMA_PATH.read_text())
-        assert schema["properties"]["remote_devices"] == REMOTE_DEVICES_SCHEMA
+        assert (
+            schema["properties"]["advanced"]["properties"]["remote_devices"]
+            == REMOTE_DEVICES_SCHEMA
+        )
 
     def test_names_are_unique_across_local_and_every_host(self):
         hosts = [device("edge-1"), device("edge-2")]
-        configs = parse_interfaces({"interfaces": [{"interface": "eth0"}], "remote_devices": hosts})
+        configs = parse_interfaces(
+            {"interfaces": [{"interface": "eth0"}], "advanced": {"remote_devices": hosts}}
+        )
         assert [c.name for c in configs] == ["eth0", "edge-1-eth0", "edge-2-eth0"]
         with pytest.raises(ConfigError, match="Duplicate capture name"):
             parse_interfaces(
                 {
                     "interfaces": [{"interface": "eth0"}],
-                    "remote_devices": [device("edge-1", {"interface": "eth0", "name": "eth0"})],
+                    "advanced": {
+                        "remote_devices": [device("edge-1", {"interface": "eth0", "name": "eth0"})]
+                    },
                 }
             )
 

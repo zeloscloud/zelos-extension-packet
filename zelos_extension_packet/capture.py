@@ -227,23 +227,24 @@ def sanitize_capture_name(raw: str) -> str:
 
 
 def _remote_interfaces(config: dict) -> list[Any]:
-    """The `remote_devices` section as `zelos_packet.RemoteInterface` values.
+    """The `advanced.remote_devices` section as `zelos_packet.RemoteInterface` values.
 
     The section's schema and parsing are the package's, shared with every
     extension that captures through it.
     """
-    if not config.get("remote_devices"):
+    entries = (config.get("advanced") or {}).get("remote_devices")
+    if not entries:
         return []
     from zelos_packet.remote_devices import RemoteDeviceConfigError, parse_remote_devices
 
     try:
-        return parse_remote_devices(config["remote_devices"])
+        return parse_remote_devices(entries)
     except RemoteDeviceConfigError as exc:
         raise ConfigError(str(exc)) from exc
 
 
 def parse_interfaces(config: dict) -> list[InterfaceConfig]:
-    """Turn `interfaces` and each `remote_devices` host's `interfaces` into
+    """Turn `interfaces` and each `advanced.remote_devices` host's `interfaces` into
     :class:`InterfaceConfig` values, local captures first.
 
     `advanced.snaplen`, `advanced.promiscuous` and `advanced.buffer_size` are
