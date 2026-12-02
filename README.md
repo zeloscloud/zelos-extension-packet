@@ -52,6 +52,18 @@ Decoding a file needs no privileges and no NIC:
 zelos extensions start zeloscloud.zelos-extension-packet --config '{"advanced": {"replay_pcap": "capture.pcapng"}}'
 ```
 
+To capture on a remote Linux host over SSH, add it under **Advanced > Remote Devices**, alone or beside local interfaces:
+
+```bash
+zelos extensions start zeloscloud.zelos-extension-packet --config '{"advanced": {"remote_devices": [{"remote_host": "edge-1", "sudo": true, "interfaces": [{"interface": "eth0"}]}]}}'
+```
+
+- the host needs only its own `tcpdump`, and the machine running the agent only an `ssh` client
+- authentication is by key or ssh agent
+- the SSH user must be able to capture: either directly, or with **Use sudo** and passwordless sudo
+- rows carry the remote kernel's timestamps; the SSH session itself is excluded from the capture
+- a lost link reconnects on its own and the capture resumes from there
+
 Captures appear in the tree under **Packet → your interface → packets**. Drag that node into
 the workspace for a Packet List; drag **stats** for a plot.
 
@@ -101,11 +113,19 @@ With `advanced.arxml`, SOME/IP payloads decode into the **SOMEIP** source and So
 
 | Setting | Default | |
 | --- | --- | --- |
-| `interfaces[].interface` | – | NIC to capture |
+| `interfaces[].interface` | – | NIC to capture, on the machine running the agent |
 | `interfaces[].name` | interface name | Names this capture's branch in the tree |
+| `advanced.remote_devices[].remote_host` | – | Linux host to capture on: hostname, IP or `~/.ssh/config` alias |
+| `advanced.remote_devices[].interfaces[].interface` | – | NIC to capture on that host |
+| `advanced.remote_devices[].interfaces[].name` | `<host>-<interface>` | Names this capture's branch in the tree |
+| `advanced.remote_devices[].interfaces[].filter` | – | pcap filter applied on the host, so only matching packets cross the link |
+| `advanced.remote_devices[].sudo` | `false` | Run the host's captures under sudo (passwordless) |
+| `advanced.remote_devices[].ssh_user`, `ssh_port`, `ssh_key_path` | ssh's own; `22` | How to log in |
+| `advanced.remote_devices[].ssh_host_key_policy` | `auto` | `auto` accepts the host's key and records nothing; `strict` uses `~/.ssh/known_hosts` |
+| `advanced.remote_devices[].ssh_extra_opts` | – | Extra `ssh` options, e.g. `-J bastion` |
 | `advanced.snaplen` | `512`; `1518` with `arxml` or `someip.ports` | Bytes captured per packet, on every interface; raise for full payloads |
-| `advanced.promiscuous` | `false` | Enable for a mirror/SPAN port or tap |
-| `advanced.buffer_size` | `8388608` | Raise if `packets_dropped_kernel` climbs in `Packet/<capture>/stats`, which the Packet List shows as Dropped N kernel / M agent |
+| `advanced.promiscuous` | `false` | Enable for a mirror/SPAN port or tap. This machine's interfaces only |
+| `advanced.buffer_size` | `8388608` | This machine's interfaces only. Raise if `packets_dropped_kernel` climbs in `Packet/<capture>/stats`, which the Packet List shows as Dropped N kernel / M agent |
 | `advanced.replay_pcap` | – | Replay a file instead of capturing (original pace, stamped from now) |
 | `advanced.log_frames` | `true` | Store raw bytes in the `frame` column |
 | `advanced.stored_frame_bytes` | `null` | Bytes stored per packet; `null` stores everything captured |
