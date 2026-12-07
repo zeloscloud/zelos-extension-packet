@@ -15,6 +15,9 @@ Every session writes into ONE trace source, ``Packet``, and is told apart by
 its name, which becomes the prefix of its two events - so the tree reads
 ``Packet`` -> ``eth0`` -> ``{packets, stats}`` -> fields. That holds on both
 backends: the helper is given the same source name and event prefix.
+
+A remote device's interface is a ``zelos_packet.SshPacketCapture`` instead: the
+host's own tcpdump over ssh, decoded in this process onto that same source.
 """
 
 from __future__ import annotations
@@ -76,6 +79,17 @@ STATS_FIELDS = (
     "fallback_timestamps",
 )
 
+#: `zelos_packet.SshCaptureStats` fields, in full. `kernel_*` are None while unknown.
+SSH_STATS_FIELDS = (
+    "packets_read",
+    "bytes_read",
+    "packets_truncated",
+    "kernel_packets",
+    "kernel_drops",
+    "reconnects",
+    "connected",
+)
+
 #: Every `zelos_packet.Metrics` getter except `emit_stall_ns`, which the `_ms` form repeats.
 METRICS_FIELDS = (
     "packets_received",
@@ -121,13 +135,23 @@ class CaptureDeniedError(RuntimeError):
 
 @dataclass(frozen=True)
 class InterfaceConfig:
-    """One capture target, with every default already applied."""
+    """One capture target, with every default already applied.
+
+    With `remote` (a `zelos_packet.RemoteInterface`), `interface` is on that
+    host; `promiscuous` and `buffer_size` are the local capture's and do not apply.
+    """
 
     interface: str
     name: str
     snaplen: int = DEFAULT_SNAPLEN
     promiscuous: bool = DEFAULT_PROMISCUOUS
     buffer_size: int = DEFAULT_BUFFER_SIZE
+    remote: Any = None
+
+    @property
+    def label(self) -> str:
+        """The target as messages name it."""
+        return self.remote.label if self.remote else self.interface
 
 
 @dataclass(frozen=True)
@@ -202,8 +226,26 @@ def sanitize_capture_name(raw: str) -> str:
     return cleaned or "capture"
 
 
+def _remote_interfaces(config: dict) -> list[Any]:
+    """The `advanced.remote_devices` section as `zelos_packet.RemoteInterface` values.
+
+    The section's schema and parsing are the package's, shared with every
+    extension that captures through it.
+    """
+    entries = (config.get("advanced") or {}).get("remote_devices")
+    if not entries:
+        return []
+    from zelos_packet.remote_devices import RemoteDeviceConfigError, parse_remote_devices
+
+    try:
+        return parse_remote_devices(entries)
+    except RemoteDeviceConfigError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def parse_interfaces(config: dict) -> list[InterfaceConfig]:
-    """Turn the `interfaces` array into :class:`InterfaceConfig` values.
+    """Turn `interfaces` and each `advanced.remote_devices` host's `interfaces` into
+    :class:`InterfaceConfig` values, local captures first.
 
     `advanced.snaplen`, `advanced.promiscuous` and `advanced.buffer_size` are
     fanned out to every interface: one byte budget for the whole capture, which
@@ -232,9 +274,8 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
     promiscuous = bool(advanced.get("promiscuous", DEFAULT_PROMISCUOUS))
     buffer_size = int(advanced.get("buffer_size") or DEFAULT_BUFFER_SIZE)
 
-    parsed: list[InterfaceConfig] = []
-    seen: dict[str, str] = {}
-
+    # (interface, configured or default name, remote)
+    targets: list[tuple[str, str, Any]] = []
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict):
             raise ConfigError(f"interfaces[{index}] must be an object")
@@ -246,29 +287,31 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
                 "'List interfaces' action to see the interfaces available on "
                 "the machine running the agent."
             )
+        targets.append((interface, str(entry.get("name") or "").strip() or interface, None))
+    targets += [(remote.interface, remote.name, remote) for remote in _remote_interfaces(config)]
 
-        raw_name = str(entry.get("name") or "").strip() or interface
+    parsed: list[InterfaceConfig] = []
+    seen: dict[str, str] = {}
+    for interface, raw_name, remote in targets:
         name = sanitize_capture_name(raw_name)
         if name != raw_name:
             logger.info("Capture name %r sanitized to %r", raw_name, name)
 
+        cfg = InterfaceConfig(
+            interface=interface,
+            name=name,
+            snaplen=snaplen,
+            promiscuous=promiscuous,
+            buffer_size=buffer_size,
+            remote=remote,
+        )
         if name in seen:
             raise ConfigError(
                 f"Duplicate capture name {name!r} (interfaces {seen[name]!r} "
-                f"and {interface!r}). Give each interface a unique 'name'."
+                f"and {cfg.label!r}). Give each capture a unique 'name'."
             )
-        seen[name] = interface
-
-        parsed.append(
-            InterfaceConfig(
-                interface=interface,
-                name=name,
-                snaplen=snaplen,
-                promiscuous=promiscuous,
-                buffer_size=buffer_size,
-            )
-        )
-
+        seen[name] = cfg.label
+        parsed.append(cfg)
     return parsed
 
 
@@ -543,7 +586,8 @@ def make_signal_source(name: str, namespace: Any = None, *, cached: bool = True)
 
 @dataclass
 class CaptureSession:
-    """Lifecycle wrapper around one ``zelos_packet.PacketCapture``."""
+    """Lifecycle wrapper around one ``zelos_packet.PacketCapture``, or one
+    ``SshPacketCapture`` when the config names a remote host."""
 
     config: InterfaceConfig
     endpoint: AgentEndpoint | None = None
@@ -584,6 +628,49 @@ class CaptureSession:
             **self.autoeth.kwargs(),
         }
 
+    def ssh_kwargs(self) -> dict[str, Any]:
+        """Arguments handed to ``SshPacketCapture``.
+
+        The decode runs in this process, so the shared sources are handed over:
+        with ARXML, every remote capture decodes into the one `SOMEIP` and the
+        one `PDU` source. The agent exclusion is the local capture's: the remote
+        capture excludes its own ssh session instead.
+        """
+
+        def signals(kind: str) -> Any:
+            return make_signal_source(kind) if self.autoeth.arxml else None
+
+        return {
+            **self.config.remote.capture_kwargs(),
+            "snaplen": self.config.snaplen,
+            "name": self.config.name,
+            "source": make_trace_source(),
+            "signal_source": signals(SOMEIP_SOURCE_NAME),
+            "pdu_source": signals(PDU_SOURCE_NAME),
+            "log_frames": self.log_frames,
+            "stored_frame_bytes": self.stored_frame_bytes,
+            **self.autoeth.kwargs(),
+        }
+
+    def _start_ssh(self) -> None:
+        """Errors pass through as raised: they name the host, the stage that
+        failed and the ssh command, and the local grant does not apply."""
+        try:
+            self._capture = pkg.module().SshPacketCapture(**self.ssh_kwargs())
+            self._capture.start()
+        except Exception:
+            self._capture = None
+            raise
+        logger.info(
+            "Capturing %s over ssh into %s.%s/packets (snaplen=%d, sudo=%s, filter=%s)",
+            self.config.label,
+            PACKET_SOURCE_NAME,
+            self.config.name,
+            self.config.snaplen,
+            self.config.remote.sudo,
+            self.config.remote.filter or "-",
+        )
+
     def start(self) -> None:
         """Construct the capture and begin emitting.
 
@@ -599,6 +686,8 @@ class CaptureSession:
         behind its own SDK connection, and passing a source here is a hard error
         so it cannot look like silent data loss.
         """
+        if self.config.remote:
+            return self._start_ssh()
         try:
             module = pkg.module()
             self._capture = module.PacketCapture(
@@ -647,10 +736,14 @@ class CaptureSession:
         metrics = cap.metrics()
         return {
             "interface": self.config.interface,
+            **({"remote_host": self.config.remote.host} if self.config.remote else {}),
             "name": self.name,
             "running": bool(getattr(cap, "is_active", True)),
             "error": getattr(cap, "error", None),
-            **{field: getattr(stats, field) for field in STATS_FIELDS},
+            **{
+                field: getattr(stats, field)
+                for field in (SSH_STATS_FIELDS if self.config.remote else STATS_FIELDS)
+            },
             "metrics": {field: getattr(metrics, field) for field in METRICS_FIELDS},
         }
 
@@ -659,7 +752,8 @@ class CaptureSession:
         cap = self._capture
         if cap is None or getattr(cap, "is_active", True):
             return None
-        return getattr(cap, "error", None) or "the capture helper exited"
+        ended = "the remote capture ended" if self.config.remote else "the capture helper exited"
+        return getattr(cap, "error", None) or ended
 
     def stop(self) -> None:
         """Stop capturing.
@@ -682,9 +776,9 @@ class CaptureSession:
         except Exception:
             # An ended capture re-raises the failure already reported.
             if not ended:
-                logger.exception("Error stopping capture on %s", self.config.interface)
+                logger.exception("Error stopping capture on %s", self.config.label)
         self._capture = None
-        logger.info("Stopped capture on %s", self.config.interface)
+        logger.info("Stopped capture on %s", self.config.label)
 
 
 # ─── Interfaces, replay, permission probe ───────────────────────────────────

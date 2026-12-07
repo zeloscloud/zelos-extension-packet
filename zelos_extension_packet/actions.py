@@ -156,6 +156,12 @@ def capture_stats(name: str | None = None) -> dict[str, Any]:
             "extension log. Restart the extension to capture again.",
             "captures": rows,
         }
+    if down := [str(r["name"]) for r in rows if r.get("connected") is False]:
+        return {
+            "status": "warning",
+            "message": f"Remote link down on {', '.join(down)}: not capturing, reconnecting.",
+            "captures": rows,
+        }
     return {"status": "success", "captures": rows}
 
 
