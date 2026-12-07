@@ -62,7 +62,7 @@ zelos extensions start zeloscloud.zelos-extension-packet --config '{"advanced": 
 - authentication is by key or ssh agent
 - the SSH user must be able to capture: either directly, or with **Use sudo** and passwordless sudo
 - rows carry the remote kernel's timestamps; the SSH session itself is excluded from the capture
-- a lost link reconnects on its own and the capture resumes from there
+- a lost link reconnects on its own and the capture resumes from there; `capture_stats` warns while it is down
 
 Captures appear in the tree under **Packet → your interface → packets**. Drag that node into
 the workspace for a Packet List; drag **stats** for a plot.
@@ -115,7 +115,7 @@ With `advanced.arxml`, SOME/IP payloads decode into the **SOMEIP** source and So
 | --- | --- | --- |
 | `interfaces[].interface` | – | NIC to capture, on the machine running the agent |
 | `interfaces[].name` | interface name | Names this capture's branch in the tree |
-| `advanced.remote_devices[].remote_host` | – | Linux host to capture on: hostname, IP or `~/.ssh/config` alias |
+| `advanced.remote_devices[].remote_host` | – | Linux host to capture on: hostname, IPv4 address or `~/.ssh/config` alias |
 | `advanced.remote_devices[].interfaces[].interface` | – | NIC to capture on that host |
 | `advanced.remote_devices[].interfaces[].name` | `<host>-<interface>` | Names this capture's branch in the tree |
 | `advanced.remote_devices[].interfaces[].filter` | – | pcap filter applied on the host, so only matching packets cross the link |

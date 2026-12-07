@@ -308,6 +308,8 @@ class FakeSshCapture:
     def stop(self) -> None:
         self.stopped = True
 
+    connected = True
+
     def stats(self) -> SimpleNamespace:
         return SimpleNamespace(
             packets_read=7,
@@ -316,7 +318,7 @@ class FakeSshCapture:
             kernel_packets=None,
             kernel_drops=None,
             reconnects=1,
-            connected=True,
+            connected=self.connected,
         )
 
     metrics = FakeCapture.metrics

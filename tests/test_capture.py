@@ -408,6 +408,17 @@ class TestSshCapture:
         assert stats["kernel_drops"] is None
         assert "decode_stall_ms" not in stats
 
+    def test_a_remote_link_that_is_down_is_a_status_warning(self, fake_packet, monkeypatch):
+        from zelos_extension_packet import actions
+
+        s = self.ssh_session()
+        s.start()
+        monkeypatch.setattr(actions, "CAPTURES", {s.name: s})
+        assert actions.capture_stats()["status"] == "success"
+        s._capture.connected = False
+        result = actions.capture_stats()
+        assert result["status"] == "warning" and s.name in result["message"]
+
     def test_a_remote_refusal_is_not_given_the_local_grant(self, fake_packet):
         with pytest.raises(PermissionError, match="sudo was refused") as raised:
             self.ssh_session(host="refused").start()
