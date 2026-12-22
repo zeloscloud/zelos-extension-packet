@@ -18,7 +18,14 @@ from pathlib import Path
 from typing import Any
 
 from . import pkg
-from .capture import DEFAULT_AUTOETH, AutoEthConfig, ConfigError, make_decoder
+from .capture import (
+    DEFAULT_AUTOETH,
+    DEFAULT_CAN,
+    AutoEthConfig,
+    CanConfig,
+    ConfigError,
+    make_decoder,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -212,9 +219,13 @@ def convert_pcap(
     log_frames: bool = True,
     progress: bool = False,
     autoeth: AutoEthConfig = DEFAULT_AUTOETH,
+    can: CanConfig = DEFAULT_CAN,
 ) -> dict[str, Any]:
     """Convert one pcap/pcapng, optionally gzip or zstd compressed, to
     `output_file`. No agent, no `zelos_sdk.init()`.
+
+    The result carries a `warning` when CAN databases were given and no CAN
+    frame of the capture matched them: the trace then holds raw frames only.
 
     A compressed file that stops decoding part-way (cut short, corrupt) keeps
     the trace of every packet before the damage and raises
@@ -248,10 +259,12 @@ def convert_pcap(
                 namespace=namespace,
                 cached=False,
                 autoeth=autoeth,
+                can=can,
             )
             with _packet_progress(decoder, source, enabled=progress):
                 packets = decoder.convert_file(str(source))
             decoder.flush()
+            metrics = decoder.metrics()
     except KeyboardInterrupt:
         # The package aborts between batches, so the rows drained so far are a valid trace.
         logger.error("Aborted; partial trace kept: %s", destination)
@@ -267,12 +280,20 @@ def convert_pcap(
         raise
 
     logger.info("Converted %s: %d packets -> %s", source.name, packets, destination)
-    return {
+    result = {
         "status": "success",
         "input_file": str(source),
         "output_file": str(destination),
         "packets": packets,
+        "can_messages_received": metrics.can_messages_received,
+        "can_messages_decoded": metrics.can_messages_decoded,
     }
+    if can.databases and metrics.can_messages_received and not metrics.can_messages_decoded:
+        result["warning"] = (
+            f"No CAN frame in {source.name} matched the CAN databases: "
+            f"{metrics.can_messages_received:,} raw frames written, none decoded"
+        )
+    return result
 
 
 def _is_truncated(exc: BaseException) -> bool:
@@ -290,6 +311,7 @@ def convert_paths(
     overwrite: bool = False,
     progress: bool = False,
     autoeth: AutoEthConfig = DEFAULT_AUTOETH,
+    can: CanConfig = DEFAULT_CAN,
 ) -> list[dict[str, Any]]:
     """Convert every input to its own `.trz`. One input file, one output file.
 
@@ -333,6 +355,7 @@ def convert_paths(
                         log_frames=log_frames,
                         progress=progress,
                         autoeth=autoeth,
+                        can=can,
                     )
                 )
             except Exception as exc:

@@ -15,6 +15,9 @@ Every session writes into ONE trace source, ``Packet``, and is told apart by
 its name, which becomes the prefix of its two events - so the tree reads
 ``Packet`` -> ``eth0`` -> ``{packets, stats}`` -> fields. That holds on both
 backends: the helper is given the same source name and event prefix.
+
+CAN frames of a capture go to a source of their own, ``CAN`` unless configured,
+as ``<interface>/Frame`` and, with databases, ``<interface>/<Message>``.
 """
 
 from __future__ import annotations
@@ -53,6 +56,9 @@ PACKET_SOURCE_NAME = "Packet"
 #: SoAd PDU events (`<PDU>`), as the package names them for a capture's helper.
 SOMEIP_SOURCE_NAME = "SOMEIP"
 PDU_SOURCE_NAME = "PDU"
+
+#: Source of a capture's CAN frames and decoded messages, unless `advanced.can.prefix` names one.
+DEFAULT_CAN_PREFIX = "CAN"
 
 #: SOME/IP-SD's customary port and DoIP's (ISO 13400-2). `None` turns one off.
 DEFAULT_SOMEIP_SD_PORT = 30490
@@ -102,6 +108,10 @@ METRICS_FIELDS = (
     "autoeth_malformed",
     "autoeth_truncated",
     "autoeth_resyncs",
+    "can_messages_received",
+    "can_messages_decoded",
+    "can_unknown_messages",
+    "can_decode_errors",
 )
 
 
@@ -153,15 +163,32 @@ class AutoEthConfig:
 DEFAULT_AUTOETH = AutoEthConfig()
 
 
-def resolve_arxml(raw: str | Path) -> Path:
-    """An ARXML path, `~` expanded and relative to the working directory.
+@dataclass(frozen=True)
+class CanConfig:
+    """The source a capture's CAN frames go to and the databases (absolute
+    paths) they decode by. Shared by capture, replay and conversion."""
+
+    prefix: str = DEFAULT_CAN_PREFIX
+    databases: tuple[str, ...] = ()
+    cluster: str | None = None
+
+    def kwargs(self) -> dict[str, Any]:
+        """The native database keywords, `PacketCapture` and `PacketDecoder` alike."""
+        return {"can_databases": list(self.databases) or None, "can_cluster": self.cluster}
+
+
+DEFAULT_CAN = CanConfig()
+
+
+def _resolve_file(raw: str | Path, what: str) -> Path:
+    """A path, `~` expanded and relative to the working directory.
 
     Raises:
         ConfigError: the file does not exist.
     """
     path = Path(raw).expanduser().resolve()
     if not path.is_file():
-        raise ConfigError(f"ARXML file not found: {path}")
+        raise ConfigError(f"{what} not found: {path}")
     return path
 
 
@@ -178,7 +205,37 @@ def parse_autoeth(config: dict) -> AutoEthConfig:
         sd_port=someip.get("sd_port", DEFAULT_SOMEIP_SD_PORT),
         someip_ports=tuple(int(p) for p in someip.get("ports") or []),
         doip_port=doip.get("port", DEFAULT_DOIP_PORT),
-        arxml=tuple(str(resolve_arxml(p)) for p in advanced.get("arxml") or [] if str(p).strip()),
+        arxml=tuple(
+            str(_resolve_file(p, "ARXML file"))
+            for p in advanced.get("arxml") or []
+            if str(p).strip()
+        ),
+    )
+
+
+def parse_can(config: dict) -> CanConfig:
+    """`advanced.can` as a :class:`CanConfig`.
+
+    Raises:
+        ConfigError: a database file does not exist, or the prefix is empty or
+        another source of the capture.
+    """
+    can = (config.get("advanced") or {}).get("can") or {}
+    prefix = str(can.get("prefix", DEFAULT_CAN_PREFIX) or "").strip()
+    if not prefix:
+        raise ConfigError("The CAN prefix is empty. Name the source CAN rows land under.")
+    if prefix in (PACKET_SOURCE_NAME, SOMEIP_SOURCE_NAME, PDU_SOURCE_NAME):
+        raise ConfigError(
+            f"The CAN prefix {prefix!r} is another source of the capture. Pick a different name."
+        )
+    return CanConfig(
+        prefix=prefix,
+        databases=tuple(
+            str(_resolve_file(p, "CAN database file"))
+            for p in can.get("database_files") or []
+            if str(p).strip()
+        ),
+        cluster=str(can.get("cluster") or "").strip() or None,
     )
 
 
@@ -482,8 +539,8 @@ def remediation_text(
 #: :func:`make_trace_source`.
 _live_source: Any = None
 
-#: The live namespace's `SOMEIP` and `PDU` sources by name, built on first
-#: use, for the same one-object reason.
+#: The live namespace's `SOMEIP`, `PDU` and CAN sources by name, built on
+#: first use, for the same one-object reason.
 _live_signal_sources: dict[str, Any] = {}
 
 
@@ -526,7 +583,8 @@ def make_trace_source(namespace: Any = None, *, cached: bool = True) -> Any:
 
 
 def make_signal_source(name: str, namespace: Any = None, *, cached: bool = True) -> Any:
-    """Source `name` (``SOMEIP``, ``PDU``) of ARXML-decoded events, beside `make_trace_source`'s.
+    """Source `name` (``SOMEIP``, ``PDU``, the CAN prefix) of decoded events, beside
+    `make_trace_source`'s.
 
     Same rules: one live object per name and process, a fresh one per
     conversion namespace, and `cached` picks the type.
@@ -550,6 +608,7 @@ class CaptureSession:
     log_frames: bool = True
     stored_frame_bytes: int | None = DEFAULT_STORED_FRAME_BYTES
     autoeth: AutoEthConfig = AutoEthConfig()
+    can: CanConfig = CanConfig()
     _capture: Any = field(default=None, init=False, repr=False)
 
     @property
@@ -582,6 +641,9 @@ class CaptureSession:
             "exclude_agent_port": self.endpoint.port if self.endpoint else None,
             # The helper writes the ARXML-decoded rows to its own SOMEIP and PDU sources.
             **self.autoeth.kwargs(),
+            # And CAN frames to the source of this name, decoded by the databases.
+            "can_source_name": self.can.prefix,
+            **self.can.kwargs(),
         }
 
     def start(self) -> None:
@@ -718,12 +780,14 @@ def make_decoder(
     namespace: Any = None,
     cached: bool = True,
     autoeth: AutoEthConfig = DEFAULT_AUTOETH,
+    can: CanConfig = DEFAULT_CAN,
 ) -> Any:
     """A ``PacketDecoder`` emitting into `namespace` under a sanitized `name`.
 
     Rows land at ``Packet.{name}/packets.<field>``: the decoder shares the
     ``Packet`` source with every live capture and is told apart by `name`,
-    exactly as a capture is.
+    exactly as a capture is. CAN frames land on the `can.prefix` source, by
+    interface: ``CAN.<interface>/Frame``.
 
     Shared by replay (global namespace, streaming to an agent) and by
     `converter` (its own namespace, writing a file), so the two cannot drift
@@ -744,6 +808,8 @@ def make_decoder(
         signal_source=signals(SOMEIP_SOURCE_NAME),
         pdu_source=signals(PDU_SOURCE_NAME),
         **autoeth.kwargs(),
+        can_source=make_signal_source(can.prefix, namespace, cached=cached),
+        **can.kwargs(),
     )
 
 
@@ -754,6 +820,7 @@ def replay_pcap(
     log_frames: bool = True,
     stored_frame_bytes: int | None = DEFAULT_STORED_FRAME_BYTES,
     autoeth: AutoEthConfig = DEFAULT_AUTOETH,
+    can: CanConfig = DEFAULT_CAN,
 ) -> dict[str, Any]:
     """Decode a pcap/pcapng into the *live* trace namespace. No privileges required.
 
@@ -772,7 +839,11 @@ def replay_pcap(
         "Replaying %s into %s.%s/packets", pcap, PACKET_SOURCE_NAME, sanitize_capture_name(name)
     )
     decoder = make_decoder(
-        name, log_frames=log_frames, stored_frame_bytes=stored_frame_bytes, autoeth=autoeth
+        name,
+        log_frames=log_frames,
+        stored_frame_bytes=stored_frame_bytes,
+        autoeth=autoeth,
+        can=can,
     )
     count = decoder.convert_file(str(pcap), realtime=True)
     decoder.flush()

@@ -100,8 +100,8 @@
         },
         "arxml": {
           "type": "array",
-          "title": "ARXML Files",
-          "description": "AUTOSAR ARXML files (R4.2 or R19-11 and later), loaded as one system. SOME/IP payloads of the services they describe decode into the 'SOMEIP' source, one event per event, method and field with one column per value; SoAd PDUs on the sockets they describe decode into the 'PDU' source, one event per PDU. Load the ECU extract for the ECUs on the tapped link rather than a whole-vehicle file. With ARXML and no Snapshot Length set, 1518 bytes are captured per packet.",
+          "title": "Ethernet ARXML Files",
+          "description": "AUTOSAR ARXML files (R4.2 or R19-11 and later), loaded as one system. SOME/IP payloads of the services they describe decode into the 'SOMEIP' source, one event per event, method and field with one column per value; SoAd PDUs on the sockets they describe decode into the 'PDU' source, one event per PDU. Load the ECU extract for the ECUs on the tapped link rather than a whole-vehicle file. CAN databases, ARXML included, go under CAN below. With ARXML and no Snapshot Length set, 1518 bytes are captured per packet.",
           "items": {
             "type": "string",
             "ui:widget": "file-picker",
@@ -160,6 +160,43 @@
               "default": 13400,
               "minimum": 1,
               "maximum": 65535
+            }
+          }
+        },
+        "can": {
+          "type": "object",
+          "title": "CAN",
+          "description": "CAN frames in a capture, for live capture, replay and conversion. Every frame lands in '<prefix>/<interface>/Frame'; with database files, decoded signals land in '<prefix>/<interface>/<Message>'.",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "database_files": {
+              "type": "array",
+              "title": "Database Files (.dbc, .arxml)",
+              "description": "CAN database files: DBC and AUTOSAR ARXML. Order is precedence: a later file wins a message an earlier one defines differently. The ARXML files load as one system. Leave empty for raw frames only.",
+              "items": {
+                "type": "string",
+                "ui:widget": "file-picker",
+                "ui:options": {
+                  "accept": ".dbc,.arxml"
+                }
+              },
+              "default": [],
+              "ui:orderable": true
+            },
+            "cluster": {
+              "type": "string",
+              "title": "ARXML CAN Cluster",
+              "description": "The CAN cluster of the ARXML database files, by short-name. Required when they describe more than one CAN cluster. Ignored without an .arxml file.",
+              "ui:placeholder": "the only CAN cluster"
+            },
+            "prefix": {
+              "type": "string",
+              "title": "Prefix",
+              "description": "Trace source the CAN rows land under: '<prefix>/<interface>/Frame', '<prefix>/<interface>/<Message>'.",
+              "minLength": 1,
+              "default": "CAN",
+              "ui:placeholder": "CAN"
             }
           }
         },

@@ -113,6 +113,9 @@ class FakeCapture:
         someip_ports=None,
         doip_port=13400,
         arxml=None,
+        can_source_name=None,
+        can_databases=None,
+        can_cluster=None,
     ):
         self.kwargs = {
             "interface": interface,
@@ -133,6 +136,9 @@ class FakeCapture:
             "someip_ports": someip_ports,
             "doip_port": doip_port,
             "arxml": arxml,
+            "can_source_name": can_source_name,
+            "can_databases": can_databases,
+            "can_cluster": can_cluster,
         }
         self.started = False
         self.stopped = False
@@ -187,6 +193,10 @@ class FakeCapture:
             autoeth_malformed=0,
             autoeth_truncated=0,
             autoeth_resyncs=0,
+            can_messages_received=0,
+            can_messages_decoded=0,
+            can_unknown_messages=0,
+            can_decode_errors=0,
         )
 
 
@@ -213,6 +223,9 @@ class FakeDecoder:
         arxml=None,
         signal_source=None,
         pdu_source=None,
+        can_source=None,
+        can_databases=None,
+        can_cluster=None,
     ):
         self.kwargs = {
             "name": name,
@@ -230,13 +243,18 @@ class FakeDecoder:
             "arxml": arxml,
             "signal_source": signal_source,
             "pdu_source": pdu_source,
+            "can_source": can_source,
+            "can_databases": can_databases,
+            "can_cluster": can_cluster,
         }
         self.flushed = False
         self.packets = 0
 
     def metrics(self) -> SimpleNamespace:
-        """What the in-file progress poller reads while `convert_file` blocks."""
-        return SimpleNamespace(packets_received=self.packets)
+        """What the progress poller and the conversion result read."""
+        return SimpleNamespace(
+            packets_received=self.packets, can_messages_received=0, can_messages_decoded=0
+        )
 
     def convert_file(self, path: str, *, realtime: bool = False) -> int:
         self.realtime = realtime
@@ -282,6 +300,13 @@ class FakeTraceSource:
         self.name = "Packet"
         self.namespace = namespace
         self.cached = cached
+
+
+def fake_signal_source(name: str, namespace=None, *, cached: bool = True) -> FakeTraceSource:
+    """Stands in for `capture.make_signal_source`: the SOMEIP, PDU and CAN sources."""
+    source = FakeTraceSource(namespace, cached=cached)
+    source.name = name
+    return source
 
 
 FAKE_REMEDIATION = "fake native remediation: do the thing"
@@ -342,9 +367,9 @@ def install_fake(
 ) -> SimpleNamespace:
     """Install a stand-in `zelos_packet` (and trace source) for one test.
 
-    `make_trace_source` is stubbed too: constructing a real SDK source would
-    reach into the global trace namespace, which these tests have no reason to
-    touch.
+    `make_trace_source` and `make_signal_source` are stubbed too: constructing
+    a real SDK source would reach into the global trace namespace, which these
+    tests have no reason to touch.
     """
     from zelos_extension_packet import capture as capture_mod
 
@@ -354,6 +379,7 @@ def install_fake(
     monkeypatch.setattr(pkg, "module", lambda: module)
     monkeypatch.setattr(pkg, "available", lambda: True)
     monkeypatch.setattr(capture_mod, "make_trace_source", FakeTraceSource)
+    monkeypatch.setattr(capture_mod, "make_signal_source", fake_signal_source)
     return module
 
 
@@ -367,6 +393,24 @@ needs_real_packet = pytest.mark.skipif(
     not pkg.available(),
     reason=pkg.skip_reason() or "zelos-packet unavailable",
 )
+
+
+def trace_column(trace: Path, path: str) -> list:
+    """The values of `<source>/<event>.<field>` in a written trace."""
+    pa = pytest.importorskip("pyarrow")
+    import zelos_sdk
+
+    with zelos_sdk.TraceReader(str(trace)) as reader:
+        span = reader.time_range()
+        result = reader.query(
+            data_segment_ids=[s.id for s in reader.list_data_segments()],
+            fields=[f"*/{path}"],
+            start=span.start,
+            end=span.end,
+        )
+        table = pa.ipc.open_stream(result.to_arrow()).read_all()
+    field = path.rsplit(".", 1)[1]
+    return table.column(next(n for n in table.column_names if n.endswith(field))).to_pylist()
 
 
 def ensure_sdk_init() -> None:

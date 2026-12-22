@@ -97,6 +97,21 @@ With `advanced.arxml`, SOME/IP payloads decode into the **SOMEIP** source and So
 - load the ECU extract for the ECUs on the tapped link, not a whole-vehicle file
 - with `advanced.arxml` or `advanced.someip.ports` and no `advanced.snaplen`, 1518 bytes are captured per packet, so SOME/IP payloads arrive whole
 
+## CAN
+
+CAN frames in a capture, from a SocketCAN interface (`can0`) or a pcap of one, land in the **CAN** source on every capture, replay and conversion:
+
+| Rows | One row per |
+| --- | --- |
+| `CAN/<interface>/Frame` | frame: `arbitration_id`, `data`, `dlc` and its flags |
+| `CAN/<interface>/<Message>` | message decoded by `advanced.can.database_files`, one column per signal |
+
+- `<interface>` is the capture interface's name (`can0`); a pcap that names none gives its index (`0`)
+- `advanced.can.database_files` takes DBC and ARXML files in precedence order: a later file wins a message an earlier one defines differently
+- `advanced.can.cluster` names the CAN cluster when the ARXML describes several
+- `advanced.can.prefix` names the source, `CAN` by default
+- raw CAN frames moved: they were `Packet/<capture>/can/<interface>` and are now `CAN/<interface>/Frame`
+
 ## Settings
 
 | Setting | Default | |
@@ -109,10 +124,13 @@ With `advanced.arxml`, SOME/IP payloads decode into the **SOMEIP** source and So
 | `advanced.replay_pcap` | – | Replay a file instead of capturing (original pace, stamped from now) |
 | `advanced.log_frames` | `true` | Store raw bytes in the `frame` column |
 | `advanced.stored_frame_bytes` | `null` | Bytes stored per packet; `null` stores everything captured |
-| `advanced.arxml` | `[]` | ARXML files for SOME/IP payload decode, one system |
+| `advanced.arxml` | `[]` | Ethernet ARXML files for SOME/IP payload decode, one system |
 | `advanced.someip.sd_port` | `30490` | SOME/IP-SD port; `null` turns SD off |
 | `advanced.someip.ports` | `[]` | More SOME/IP ports, UDP or TCP |
 | `advanced.doip.port` | `13400` | DoIP port; `null` turns DoIP off |
+| `advanced.can.database_files` | `[]` | DBC and ARXML files CAN frames decode by; a later file wins |
+| `advanced.can.cluster` | – | CAN cluster of the CAN ARXML, when it describes several |
+| `advanced.can.prefix` | `CAN` | Source the CAN rows land under |
 | `advanced.log_level` | `INFO` | |
 
 ## Actions
@@ -122,7 +140,7 @@ With `advanced.arxml`, SOME/IP payloads decode into the **SOMEIP** source and So
 | `Packet/list_interfaces` | NICs on the machine running the agent |
 | `Packet/check_permissions` | Can we capture, and through which backend? If not, the exact fix. Runs without the extension started |
 | `Packet/capture_stats` | Per-interface counters and drop accounting; `error` once a capture has ended. When the last one ends, the extension logs the reason and exits with an error |
-| `Packet/convert_pcap` | Convert a pcap to `.trz`, optionally with ARXML. Runs without the extension started |
+| `Packet/convert_pcap` | Convert a pcap to `.trz`, optionally with ARXML and CAN databases. The form opens with the saved settings; without CAN databases given, the saved ones apply. Runs without the extension started |
 
 ## CLI
 
@@ -133,9 +151,10 @@ uv run zelos-extension-packet capture en0 en1          # capture, no app config
 uv run zelos-extension-packet replay capture.pcap      # stream a file to the agent, paced, stamped from now
 uv run zelos-extension-packet convert capture.pcap.gz  # write capture.trz, no agent needed (.gz/.zst read directly)
 uv run zelos-extension-packet convert tap.pcapng --arxml ecu.arxml  # with SOME/IP payloads
+uv run zelos-extension-packet convert can0.pcapng --can-database vehicle.dbc  # with CAN signals
 ```
 
-`capture`, `replay` and `convert` take `--arxml` (repeatable), `--someip-port` (repeatable), `--no-someip-sd` and `--no-doip`.
+`capture`, `replay` and `convert` take `--arxml` (repeatable), `--someip-port` (repeatable), `--no-someip-sd` and `--no-doip`, and `--can-database` (repeatable), `--can-cluster` and `--can-prefix`.
 
 ## Links
 
