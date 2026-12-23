@@ -106,7 +106,7 @@ CAN frames in a capture, from a SocketCAN interface (`can0`) or a pcap of one, l
 | `CAN/<interface>/Frame` | frame: `arbitration_id`, `data`, `dlc` and its flags |
 | `CAN/<interface>/<Message>` | message decoded by `advanced.can.database_files`, one column per signal |
 
-- `<interface>` is the capture interface's name (`can0`); a pcap that names none gives its index (`0`)
+- `<interface>` is the capture interface's name (`can0`). A capture of every interface (`tcpdump -i any`) gives one branch per interface number (`if4`), and a pcap, which names no interface, takes the file's name (`drive.pcap` gives `drive`)
 - `advanced.can.database_files` takes DBC and ARXML files in precedence order: a later file wins a message an earlier one defines differently
 - `advanced.can.cluster` names the CAN cluster when the ARXML describes several
 - `advanced.can.prefix` names the source, `CAN` by default

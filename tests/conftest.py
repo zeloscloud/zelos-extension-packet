@@ -253,7 +253,10 @@ class FakeDecoder:
     def metrics(self) -> SimpleNamespace:
         """What the progress poller and the conversion result read."""
         return SimpleNamespace(
-            packets_received=self.packets, can_messages_received=0, can_messages_decoded=0
+            packets_received=self.packets,
+            can_messages_received=0,
+            can_messages_decoded=0,
+            can_frames_any_interface=0,
         )
 
     def convert_file(self, path: str, *, realtime: bool = False) -> int:

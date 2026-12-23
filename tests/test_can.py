@@ -124,8 +124,9 @@ class TestRealPackage:
         assert (result["can_messages_received"], result["can_messages_decoded"]) == (5, 5)
         assert "warning" not in result
         out = Path(result["output_file"])
-        assert trace_column(out, "Bus/0/Status.Speed") == [0, 1, 2, 3, 4]
-        assert trace_column(out, "Bus/0/Frame.arbitration_id") == [0x100] * 5
+        # A pcap names no interface: the bus takes the file's name.
+        assert trace_column(out, "Bus/bus/Status.Speed") == [0, 1, 2, 3, 4]
+        assert trace_column(out, "Bus/bus/Frame.arbitration_id") == [0x100] * 5
 
         # The form's starting values are valid parameters and convert alike.
         registry = ActionsRegistry()

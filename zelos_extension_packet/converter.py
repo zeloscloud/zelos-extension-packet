@@ -288,11 +288,20 @@ def convert_pcap(
         "can_messages_received": metrics.can_messages_received,
         "can_messages_decoded": metrics.can_messages_decoded,
     }
+    warnings = []
     if can.databases and metrics.can_messages_received and not metrics.can_messages_decoded:
-        result["warning"] = (
+        warnings.append(
             f"No CAN frame in {source.name} matched the CAN databases: "
             f"{metrics.can_messages_received:,} raw frames written, none decoded"
         )
+    if metrics.can_frames_any_interface:
+        warnings.append(
+            f"{source.name} was captured on every interface at once and does not record which "
+            f"one each CAN frame came from: {metrics.can_frames_any_interface:,} frames are "
+            "decoded as one bus. If it holds several buses, their messages are mixed"
+        )
+    if warnings:
+        result["warning"] = ". ".join(warnings)
     return result
 
 
