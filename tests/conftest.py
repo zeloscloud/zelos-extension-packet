@@ -314,6 +314,9 @@ class FakeSshCapture:
         scl=None,
         v2g=False,
         tls_keylog=None,
+        can_source=None,
+        can_databases=None,
+        can_cluster=None,
     ):
         self.kwargs = {k: v for k, v in locals().items() if k != "self"}
         self.started = self.stopped = False

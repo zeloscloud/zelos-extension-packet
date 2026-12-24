@@ -712,6 +712,8 @@ class CaptureSession:
             "log_frames": self.log_frames,
             "stored_frame_bytes": self.stored_frame_bytes,
             **self.autoeth.kwargs(),
+            "can_source": make_signal_source(self.can.prefix),
+            **self.can.kwargs(),
         }
 
     def _start_ssh(self) -> None:

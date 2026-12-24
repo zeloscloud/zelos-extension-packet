@@ -397,6 +397,8 @@ class TestSshCapture:
         assert (kwargs["snaplen"], kwargs["stored_frame_bytes"]) == (1518, 64)
         # The decode runs in this process, on the one shared source.
         assert kwargs["source"].name == "Packet"
+        # And its CAN frames on the CAN source, as a local capture's.
+        assert kwargs["can_source"].name == "CAN"
 
     def test_stats_are_the_remote_captures_own(self, fake_packet):
         s = self.ssh_session()
