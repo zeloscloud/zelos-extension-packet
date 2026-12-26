@@ -20,7 +20,8 @@ CAN frames of a capture go to a source of their own, ``CAN`` unless configured,
 as ``<interface>/Frame`` and, with databases, ``<interface>/<Message>``.
 
 A remote device's interface is a ``zelos_packet.SshPacketCapture`` instead: the
-host's own tcpdump over ssh, decoded in this process onto that same source.
+host's own tcpdump over ssh, decoded in this process onto that same source. Its
+CAN branch is the capture's name, so two hosts' ``can0`` stay apart.
 """
 
 from __future__ import annotations
