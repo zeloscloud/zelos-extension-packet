@@ -18,13 +18,16 @@ from . import ACTION_PREFIX, pkg
 from . import actions as packet_actions
 from .agent_filter import resolve_agent_endpoint as _resolve_agent_endpoint
 from .capture import (
+    DEFAULT_CAN_PREFIX,
     DEFAULT_STORED_FRAME_BYTES,
     AutoEthConfig,
+    CanConfig,
     CaptureDeniedError,
     CaptureSession,
     ConfigError,
     InterfaceConfig,
     parse_autoeth,
+    parse_can,
     parse_interfaces,
     probe_permissions,
     replay_pcap,
@@ -118,7 +121,7 @@ def _run_sessions(sessions: list[CaptureSession]) -> None:
                 if session.name in ended or not (reason := session.failure()):
                     continue
                 ended.add(session.name)
-                message = f"Capture on {session.config.interface} ended: {reason}"
+                message = f"Capture on {session.config.label} ended: {reason}"
                 if len(ended) == len(started):
                     # Nothing left to capture: the caller logs this and exits non-zero.
                     raise RuntimeError(f"{message}. Capture has stopped on all interfaces.")
@@ -160,6 +163,7 @@ def run_app_mode(file: Path | None = None) -> None:
     replay = str(advanced.get("replay_pcap") or "").strip()
     try:
         autoeth = parse_autoeth(config)
+        can = parse_can(config)
     except ConfigError as exc:
         _fail(str(exc))
 
@@ -171,9 +175,10 @@ def run_app_mode(file: Path | None = None) -> None:
             _fail(str(exc))
         if not interfaces:
             _fail(
-                "Nothing to do: no interfaces are configured and no replay file is set. "
-                "Add an interface (run the 'List interfaces' action to see what this "
-                "machine has), or set 'Replay PCAP File' to decode a capture instead."
+                "Nothing to do: no interfaces or remote devices are configured and no "
+                "replay file is set. Add an interface (run the 'List interfaces' action to "
+                "see what this machine has), add a remote device, or set 'Replay PCAP File' "
+                "to decode a capture instead."
             )
 
     output_file = _resolve_output_file(file)
@@ -195,6 +200,7 @@ def run_app_mode(file: Path | None = None) -> None:
                 "log_frames": log_frames,
                 "stored_frame_bytes": stored_frame_bytes,
                 "autoeth": autoeth,
+                "can": can,
             }
             if output_file:
                 with zelos_sdk.TraceWriter(str(output_file)):
@@ -224,6 +230,7 @@ def run_app_mode(file: Path | None = None) -> None:
             log_frames=log_frames,
             stored_frame_bytes=stored_frame_bytes,
             autoeth=autoeth,
+            can=can,
         )
         for cfg in interfaces
     ]
@@ -242,9 +249,10 @@ def run_app_mode(file: Path | None = None) -> None:
         # supervisor does not restart on crash, so this message is the fix.
         logger.error("%s\n\n%s", exc, exc.remediation)
         sys.exit(1)
-    except (ValueError, RuntimeError) as exc:
-        # A typo'd interface (InterfaceNotFoundError, a ValueError) or a native
-        # capture failure (RuntimeError): one legible line, not a traceback.
+    except (ValueError, RuntimeError, PermissionError) as exc:
+        # A typo'd interface (InterfaceNotFoundError, a ValueError), a native
+        # capture failure (RuntimeError) or a remote host's refusal
+        # (PermissionError): one legible line, not a traceback.
         _fail(str(exc))
     finally:
         packet_actions.CAPTURES.clear()
@@ -289,6 +297,42 @@ def _autoeth(
         advanced["doip"] = {"port": None}
     try:
         return parse_autoeth({"advanced": advanced})
+    except ConfigError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _can_options(command):
+    """`--can-database`, `--can-cluster`, `--can-prefix`: the app's Advanced CAN settings."""
+    for option in reversed(
+        [
+            click.option(
+                "--can-database",
+                multiple=True,
+                type=click.Path(path_type=Path),
+                help="DBC or ARXML file to decode CAN frames by. Repeatable: a later file wins.",
+            ),
+            click.option("--can-cluster", default="", help="CAN cluster of the CAN ARXML."),
+            click.option(
+                "--can-prefix",
+                default=DEFAULT_CAN_PREFIX,
+                show_default=True,
+                help="Trace source the CAN rows land under.",
+            ),
+        ]
+    ):
+        command = option(command)
+    return command
+
+
+def _can(can_database: tuple[Path, ...], can_cluster: str, can_prefix: str) -> CanConfig:
+    """The CLI flags through the app config's parser, so paths resolve alike."""
+    can = {
+        "database_files": [str(d) for d in can_database],
+        "cluster": can_cluster,
+        "prefix": can_prefix,
+    }
+    try:
+        return parse_can({"advanced": {"can": can}})
     except ConfigError as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -347,6 +391,7 @@ def check_cmd(interface: str) -> None:
     help="Record trace to .trz (defaults to a UTC-stamped name).",
 )
 @_autoeth_options
+@_can_options
 def capture_cmd(
     interface: tuple[str, ...],
     snaplen: int | None,
@@ -358,6 +403,9 @@ def capture_cmd(
     someip_port: tuple[int, ...],
     no_someip_sd: bool,
     no_doip: bool,
+    can_database: tuple[Path, ...],
+    can_cluster: str,
+    can_prefix: str,
 ) -> None:
     """Capture one or more interfaces without app configuration.
 
@@ -385,6 +433,7 @@ def capture_cmd(
     except ConfigError as exc:
         raise click.ClickException(str(exc)) from exc
     autoeth = _autoeth(arxml, someip_port, no_someip_sd, no_doip)
+    can = _can(can_database, can_cluster, can_prefix)
 
     packet_actions.register_actions(zelos_sdk.actions_registry)
     zelos_sdk.init(name=SOURCE_PREFIX, log_level="info", actions=True)
@@ -400,7 +449,7 @@ def capture_cmd(
     logger.info("Excluding agent traffic: %s", endpoint.describe())
 
     sessions = [
-        CaptureSession(cfg, endpoint=endpoint, log_frames=not no_frames, autoeth=autoeth)
+        CaptureSession(cfg, endpoint=endpoint, log_frames=not no_frames, autoeth=autoeth, can=can)
         for cfg in configs
     ]
     for session in sessions:
@@ -416,7 +465,7 @@ def capture_cmd(
             _run_sessions(sessions)
     except CaptureDeniedError as exc:
         raise click.ClickException(f"{exc}\n\n{exc.remediation}") from exc
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, PermissionError) as exc:
         # Same one-line failure as app mode: a typo'd interface must not print
         # a traceback. ClickException is this command's `_fail`.
         raise click.ClickException(str(exc)) from exc
@@ -441,6 +490,7 @@ def capture_cmd(
     help="Record trace to .trz (defaults to a UTC-stamped name).",
 )
 @_autoeth_options
+@_can_options
 def replay_cmd(
     pcap: Path,
     name: str,
@@ -450,24 +500,33 @@ def replay_cmd(
     someip_port: tuple[int, ...],
     no_someip_sd: bool,
     no_doip: bool,
+    can_database: tuple[Path, ...],
+    can_cluster: str,
+    can_prefix: str,
 ) -> None:
     """Decode a PCAP file into a trace. Needs no capture privileges."""
     autoeth = _autoeth(arxml, someip_port, no_someip_sd, no_doip)
+    can = _can(can_database, can_cluster, can_prefix)
     zelos_sdk.init(name=SOURCE_PREFIX, log_level="info")
     _attach_trace_logging()
     if not pkg.available():
         raise click.ClickException(pkg.skip_reason())
 
     output_file = _resolve_output_file(file)
-    capture_name = name or capture_stem(pcap)
+    replay_kwargs = {
+        "name": name or capture_stem(pcap),
+        "log_frames": not no_frames,
+        "autoeth": autoeth,
+        "can": can,
+    }
     _install_replay_shutdown()
     try:
         if output_file:
             logger.info("Recording trace to: %s", output_file)
             with zelos_sdk.TraceWriter(str(output_file)):
-                replay_pcap(pcap, name=capture_name, log_frames=not no_frames, autoeth=autoeth)
+                replay_pcap(pcap, **replay_kwargs)
         else:
-            replay_pcap(pcap, name=capture_name, log_frames=not no_frames, autoeth=autoeth)
+            replay_pcap(pcap, **replay_kwargs)
     except KeyboardInterrupt:
         logger.warning("Replay of %s stopped before it finished", pcap)
 
@@ -492,6 +551,7 @@ def replay_cmd(
 @click.option("--no-frames", is_flag=True, help="Do not populate the `frame` Binary column.")
 @click.option("--no-progress", is_flag=True, help="Disable progress bars.")
 @_autoeth_options
+@_can_options
 def convert_cmd(
     inputs: tuple[Path, ...],
     output: Path | None,
@@ -503,6 +563,9 @@ def convert_cmd(
     someip_port: tuple[int, ...],
     no_someip_sd: bool,
     no_doip: bool,
+    can_database: tuple[Path, ...],
+    can_cluster: str,
+    can_prefix: str,
 ) -> None:
     """Convert PCAP files to Zelos traces (.trz).
 
@@ -521,10 +584,13 @@ def convert_cmd(
       zelos-extension-packet convert ./captures -f --no-frames
 
       zelos-extension-packet convert tap.pcapng --arxml ecu-extract.arxml
+
+      zelos-extension-packet convert can0.pcapng --can-database vehicle.dbc
     """
     if not pkg.available():
         raise click.ClickException(pkg.skip_reason())
     autoeth = _autoeth(arxml, someip_port, no_someip_sd, no_doip)
+    can = _can(can_database, can_cluster, can_prefix)
 
     try:
         results = convert_paths(
@@ -535,6 +601,7 @@ def convert_cmd(
             overwrite=force,
             progress=not no_progress,
             autoeth=autoeth,
+            can=can,
         )
     except ValueError as exc:  # ConfigError is a ValueError
         raise click.ClickException(str(exc)) from exc
@@ -545,6 +612,8 @@ def convert_cmd(
             click.echo(
                 f"{result['input_file']} -> {result['output_file']} ({result['packets']:,} packets)"
             )
+            if warning := result.get("warning"):
+                click.echo(warning, err=True)
         else:
             failures += 1
             click.echo(f"{result['input_file']}: {result['message']}", err=True)

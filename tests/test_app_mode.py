@@ -121,6 +121,7 @@ class TestActionsSurface:
             "capture_stats",
             "check_permissions",
             "convert_pcap",
+            "convert_defaults",
         }
 
     def test_every_action_flag_is_pinned(self):
@@ -139,6 +140,7 @@ class TestActionsSurface:
             "capture_stats": (True, True),
             "check_permissions": (True, False),
             "convert_pcap": (False, False),
+            "convert_defaults": (True, True),
         }
 
     def test_capture_stats_reports_nothing_running(self):

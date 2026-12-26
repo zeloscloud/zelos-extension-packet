@@ -15,6 +15,13 @@ Every session writes into ONE trace source, ``Packet``, and is told apart by
 its name, which becomes the prefix of its two events - so the tree reads
 ``Packet`` -> ``eth0`` -> ``{packets, stats}`` -> fields. That holds on both
 backends: the helper is given the same source name and event prefix.
+
+CAN frames of a capture go to a source of their own, ``CAN`` unless configured,
+as ``<interface>/Frame`` and, with databases, ``<interface>/<Message>``.
+
+A remote device's interface is a ``zelos_packet.SshPacketCapture`` instead: the
+host's own tcpdump over ssh, decoded in this process onto that same source. Its
+CAN branch is the capture's name, so two hosts' ``can0`` stay apart.
 """
 
 from __future__ import annotations
@@ -54,6 +61,9 @@ PACKET_SOURCE_NAME = "Packet"
 SOMEIP_SOURCE_NAME = "SOMEIP"
 PDU_SOURCE_NAME = "PDU"
 
+#: Source of a capture's CAN frames and decoded messages, unless `advanced.can.prefix` names one.
+DEFAULT_CAN_PREFIX = "CAN"
+
 #: SOME/IP-SD's customary port and DoIP's (ISO 13400-2). `None` turns one off.
 DEFAULT_SOMEIP_SD_PORT = 30490
 DEFAULT_DOIP_PORT = 13400
@@ -74,6 +84,17 @@ STATS_FIELDS = (
     "read_errors",
     "kernel_timestamps",
     "fallback_timestamps",
+)
+
+#: `zelos_packet.SshCaptureStats` fields, in full. `kernel_*` are None while unknown.
+SSH_STATS_FIELDS = (
+    "packets_read",
+    "bytes_read",
+    "packets_truncated",
+    "kernel_packets",
+    "kernel_drops",
+    "reconnects",
+    "connected",
 )
 
 #: Every `zelos_packet.Metrics` getter except `emit_stall_ns`, which the `_ms` form repeats.
@@ -102,6 +123,10 @@ METRICS_FIELDS = (
     "autoeth_malformed",
     "autoeth_truncated",
     "autoeth_resyncs",
+    "can_messages_received",
+    "can_messages_decoded",
+    "can_unknown_messages",
+    "can_decode_errors",
 )
 
 
@@ -121,13 +146,23 @@ class CaptureDeniedError(RuntimeError):
 
 @dataclass(frozen=True)
 class InterfaceConfig:
-    """One capture target, with every default already applied."""
+    """One capture target, with every default already applied.
+
+    With `remote` (a `zelos_packet.RemoteInterface`), `interface` is on that
+    host; `promiscuous` and `buffer_size` are the local capture's and do not apply.
+    """
 
     interface: str
     name: str
     snaplen: int = DEFAULT_SNAPLEN
     promiscuous: bool = DEFAULT_PROMISCUOUS
     buffer_size: int = DEFAULT_BUFFER_SIZE
+    remote: Any = None
+
+    @property
+    def label(self) -> str:
+        """The target as messages name it."""
+        return self.remote.label if self.remote else self.interface
 
 
 @dataclass(frozen=True)
@@ -153,15 +188,32 @@ class AutoEthConfig:
 DEFAULT_AUTOETH = AutoEthConfig()
 
 
-def resolve_arxml(raw: str | Path) -> Path:
-    """An ARXML path, `~` expanded and relative to the working directory.
+@dataclass(frozen=True)
+class CanConfig:
+    """The source a capture's CAN frames go to and the databases (absolute
+    paths) they decode by. Shared by capture, replay and conversion."""
+
+    prefix: str = DEFAULT_CAN_PREFIX
+    databases: tuple[str, ...] = ()
+    cluster: str | None = None
+
+    def kwargs(self) -> dict[str, Any]:
+        """The native database keywords, `PacketCapture` and `PacketDecoder` alike."""
+        return {"can_databases": list(self.databases) or None, "can_cluster": self.cluster}
+
+
+DEFAULT_CAN = CanConfig()
+
+
+def _resolve_file(raw: str | Path, what: str) -> Path:
+    """A path, `~` expanded and relative to the working directory.
 
     Raises:
         ConfigError: the file does not exist.
     """
     path = Path(raw).expanduser().resolve()
     if not path.is_file():
-        raise ConfigError(f"ARXML file not found: {path}")
+        raise ConfigError(f"{what} not found: {path}")
     return path
 
 
@@ -178,7 +230,37 @@ def parse_autoeth(config: dict) -> AutoEthConfig:
         sd_port=someip.get("sd_port", DEFAULT_SOMEIP_SD_PORT),
         someip_ports=tuple(int(p) for p in someip.get("ports") or []),
         doip_port=doip.get("port", DEFAULT_DOIP_PORT),
-        arxml=tuple(str(resolve_arxml(p)) for p in advanced.get("arxml") or [] if str(p).strip()),
+        arxml=tuple(
+            str(_resolve_file(p, "ARXML file"))
+            for p in advanced.get("arxml") or []
+            if str(p).strip()
+        ),
+    )
+
+
+def parse_can(config: dict) -> CanConfig:
+    """`advanced.can` as a :class:`CanConfig`.
+
+    Raises:
+        ConfigError: a database file does not exist, or the prefix is empty or
+        another source of the capture.
+    """
+    can = (config.get("advanced") or {}).get("can") or {}
+    prefix = str(can.get("prefix", DEFAULT_CAN_PREFIX) or "").strip()
+    if not prefix:
+        raise ConfigError("The CAN prefix is empty. Name the source CAN rows land under.")
+    if prefix in (PACKET_SOURCE_NAME, SOMEIP_SOURCE_NAME, PDU_SOURCE_NAME):
+        raise ConfigError(
+            f"The CAN prefix {prefix!r} is another source of the capture. Pick a different name."
+        )
+    return CanConfig(
+        prefix=prefix,
+        databases=tuple(
+            str(_resolve_file(p, "CAN database file"))
+            for p in can.get("database_files") or []
+            if str(p).strip()
+        ),
+        cluster=str(can.get("cluster") or "").strip() or None,
     )
 
 
@@ -202,8 +284,26 @@ def sanitize_capture_name(raw: str) -> str:
     return cleaned or "capture"
 
 
+def _remote_interfaces(config: dict) -> list[Any]:
+    """The `advanced.remote_devices` section as `zelos_packet.RemoteInterface` values.
+
+    The section's schema and parsing are the package's, shared with every
+    extension that captures through it.
+    """
+    entries = (config.get("advanced") or {}).get("remote_devices")
+    if not entries:
+        return []
+    from zelos_packet.remote_devices import RemoteDeviceConfigError, parse_remote_devices
+
+    try:
+        return parse_remote_devices(entries)
+    except RemoteDeviceConfigError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def parse_interfaces(config: dict) -> list[InterfaceConfig]:
-    """Turn the `interfaces` array into :class:`InterfaceConfig` values.
+    """Turn `interfaces` and each `advanced.remote_devices` host's `interfaces` into
+    :class:`InterfaceConfig` values, local captures first.
 
     `advanced.snaplen`, `advanced.promiscuous` and `advanced.buffer_size` are
     fanned out to every interface: one byte budget for the whole capture, which
@@ -232,9 +332,8 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
     promiscuous = bool(advanced.get("promiscuous", DEFAULT_PROMISCUOUS))
     buffer_size = int(advanced.get("buffer_size") or DEFAULT_BUFFER_SIZE)
 
-    parsed: list[InterfaceConfig] = []
-    seen: dict[str, str] = {}
-
+    # (interface, configured or default name, remote)
+    targets: list[tuple[str, str, Any]] = []
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict):
             raise ConfigError(f"interfaces[{index}] must be an object")
@@ -246,29 +345,31 @@ def parse_interfaces(config: dict) -> list[InterfaceConfig]:
                 "'List interfaces' action to see the interfaces available on "
                 "the machine running the agent."
             )
+        targets.append((interface, str(entry.get("name") or "").strip() or interface, None))
+    targets += [(remote.interface, remote.name, remote) for remote in _remote_interfaces(config)]
 
-        raw_name = str(entry.get("name") or "").strip() or interface
+    parsed: list[InterfaceConfig] = []
+    seen: dict[str, str] = {}
+    for interface, raw_name, remote in targets:
         name = sanitize_capture_name(raw_name)
         if name != raw_name:
             logger.info("Capture name %r sanitized to %r", raw_name, name)
 
+        cfg = InterfaceConfig(
+            interface=interface,
+            name=name,
+            snaplen=snaplen,
+            promiscuous=promiscuous,
+            buffer_size=buffer_size,
+            remote=remote,
+        )
         if name in seen:
             raise ConfigError(
                 f"Duplicate capture name {name!r} (interfaces {seen[name]!r} "
-                f"and {interface!r}). Give each interface a unique 'name'."
+                f"and {cfg.label!r}). Give each capture a unique 'name'."
             )
-        seen[name] = interface
-
-        parsed.append(
-            InterfaceConfig(
-                interface=interface,
-                name=name,
-                snaplen=snaplen,
-                promiscuous=promiscuous,
-                buffer_size=buffer_size,
-            )
-        )
-
+        seen[name] = cfg.label
+        parsed.append(cfg)
     return parsed
 
 
@@ -482,8 +583,8 @@ def remediation_text(
 #: :func:`make_trace_source`.
 _live_source: Any = None
 
-#: The live namespace's `SOMEIP` and `PDU` sources by name, built on first
-#: use, for the same one-object reason.
+#: The live namespace's `SOMEIP`, `PDU` and CAN sources by name, built on
+#: first use, for the same one-object reason.
 _live_signal_sources: dict[str, Any] = {}
 
 
@@ -526,7 +627,8 @@ def make_trace_source(namespace: Any = None, *, cached: bool = True) -> Any:
 
 
 def make_signal_source(name: str, namespace: Any = None, *, cached: bool = True) -> Any:
-    """Source `name` (``SOMEIP``, ``PDU``) of ARXML-decoded events, beside `make_trace_source`'s.
+    """Source `name` (``SOMEIP``, ``PDU``, the CAN prefix) of decoded events, beside
+    `make_trace_source`'s.
 
     Same rules: one live object per name and process, a fresh one per
     conversion namespace, and `cached` picks the type.
@@ -543,13 +645,15 @@ def make_signal_source(name: str, namespace: Any = None, *, cached: bool = True)
 
 @dataclass
 class CaptureSession:
-    """Lifecycle wrapper around one ``zelos_packet.PacketCapture``."""
+    """Lifecycle wrapper around one ``zelos_packet.PacketCapture``, or one
+    ``SshPacketCapture`` when the config names a remote host."""
 
     config: InterfaceConfig
     endpoint: AgentEndpoint | None = None
     log_frames: bool = True
     stored_frame_bytes: int | None = DEFAULT_STORED_FRAME_BYTES
     autoeth: AutoEthConfig = AutoEthConfig()
+    can: CanConfig = CanConfig()
     _capture: Any = field(default=None, init=False, repr=False)
 
     @property
@@ -582,7 +686,55 @@ class CaptureSession:
             "exclude_agent_port": self.endpoint.port if self.endpoint else None,
             # The helper writes the ARXML-decoded rows to its own SOMEIP and PDU sources.
             **self.autoeth.kwargs(),
+            # And CAN frames to the source of this name, decoded by the databases.
+            "can_source_name": self.can.prefix,
+            **self.can.kwargs(),
         }
+
+    def ssh_kwargs(self) -> dict[str, Any]:
+        """Arguments handed to ``SshPacketCapture``.
+
+        The decode runs in this process, so the shared sources are handed over:
+        with ARXML, every remote capture decodes into the one `SOMEIP` and the
+        one `PDU` source. The agent exclusion is the local capture's: the remote
+        capture excludes its own ssh session instead.
+        """
+
+        def signals(kind: str) -> Any:
+            return make_signal_source(kind) if self.autoeth.arxml else None
+
+        return {
+            **self.config.remote.capture_kwargs(),
+            "snaplen": self.config.snaplen,
+            "name": self.config.name,
+            "source": make_trace_source(),
+            "signal_source": signals(SOMEIP_SOURCE_NAME),
+            "pdu_source": signals(PDU_SOURCE_NAME),
+            "log_frames": self.log_frames,
+            "stored_frame_bytes": self.stored_frame_bytes,
+            **self.autoeth.kwargs(),
+            "can_source": make_signal_source(self.can.prefix),
+            **self.can.kwargs(),
+        }
+
+    def _start_ssh(self) -> None:
+        """Errors pass through as raised: they name the host, the stage that
+        failed and the ssh command, and the local grant does not apply."""
+        try:
+            self._capture = pkg.module().SshPacketCapture(**self.ssh_kwargs())
+            self._capture.start()
+        except Exception:
+            self._capture = None
+            raise
+        logger.info(
+            "Capturing %s over ssh into %s.%s/packets (snaplen=%d, sudo=%s, filter=%s)",
+            self.config.label,
+            PACKET_SOURCE_NAME,
+            self.config.name,
+            self.config.snaplen,
+            self.config.remote.sudo,
+            self.config.remote.filter or "-",
+        )
 
     def start(self) -> None:
         """Construct the capture and begin emitting.
@@ -599,6 +751,8 @@ class CaptureSession:
         behind its own SDK connection, and passing a source here is a hard error
         so it cannot look like silent data loss.
         """
+        if self.config.remote:
+            return self._start_ssh()
         try:
             module = pkg.module()
             self._capture = module.PacketCapture(
@@ -647,10 +801,14 @@ class CaptureSession:
         metrics = cap.metrics()
         return {
             "interface": self.config.interface,
+            **({"remote_host": self.config.remote.host} if self.config.remote else {}),
             "name": self.name,
             "running": bool(getattr(cap, "is_active", True)),
             "error": getattr(cap, "error", None),
-            **{field: getattr(stats, field) for field in STATS_FIELDS},
+            **{
+                field: getattr(stats, field)
+                for field in (SSH_STATS_FIELDS if self.config.remote else STATS_FIELDS)
+            },
             "metrics": {field: getattr(metrics, field) for field in METRICS_FIELDS},
         }
 
@@ -659,7 +817,8 @@ class CaptureSession:
         cap = self._capture
         if cap is None or getattr(cap, "is_active", True):
             return None
-        return getattr(cap, "error", None) or "the capture helper exited"
+        ended = "the remote capture ended" if self.config.remote else "the capture helper exited"
+        return getattr(cap, "error", None) or ended
 
     def stop(self) -> None:
         """Stop capturing.
@@ -682,9 +841,9 @@ class CaptureSession:
         except Exception:
             # An ended capture re-raises the failure already reported.
             if not ended:
-                logger.exception("Error stopping capture on %s", self.config.interface)
+                logger.exception("Error stopping capture on %s", self.config.label)
         self._capture = None
-        logger.info("Stopped capture on %s", self.config.interface)
+        logger.info("Stopped capture on %s", self.config.label)
 
 
 # ─── Interfaces, replay, permission probe ───────────────────────────────────
@@ -718,12 +877,14 @@ def make_decoder(
     namespace: Any = None,
     cached: bool = True,
     autoeth: AutoEthConfig = DEFAULT_AUTOETH,
+    can: CanConfig = DEFAULT_CAN,
 ) -> Any:
     """A ``PacketDecoder`` emitting into `namespace` under a sanitized `name`.
 
     Rows land at ``Packet.{name}/packets.<field>``: the decoder shares the
     ``Packet`` source with every live capture and is told apart by `name`,
-    exactly as a capture is.
+    exactly as a capture is. CAN frames land on the `can.prefix` source, by
+    interface: ``CAN.<interface>/Frame``.
 
     Shared by replay (global namespace, streaming to an agent) and by
     `converter` (its own namespace, writing a file), so the two cannot drift
@@ -744,6 +905,8 @@ def make_decoder(
         signal_source=signals(SOMEIP_SOURCE_NAME),
         pdu_source=signals(PDU_SOURCE_NAME),
         **autoeth.kwargs(),
+        can_source=make_signal_source(can.prefix, namespace, cached=cached),
+        **can.kwargs(),
     )
 
 
@@ -754,6 +917,7 @@ def replay_pcap(
     log_frames: bool = True,
     stored_frame_bytes: int | None = DEFAULT_STORED_FRAME_BYTES,
     autoeth: AutoEthConfig = DEFAULT_AUTOETH,
+    can: CanConfig = DEFAULT_CAN,
 ) -> dict[str, Any]:
     """Decode a pcap/pcapng into the *live* trace namespace. No privileges required.
 
@@ -772,7 +936,11 @@ def replay_pcap(
         "Replaying %s into %s.%s/packets", pcap, PACKET_SOURCE_NAME, sanitize_capture_name(name)
     )
     decoder = make_decoder(
-        name, log_frames=log_frames, stored_frame_bytes=stored_frame_bytes, autoeth=autoeth
+        name,
+        log_frames=log_frames,
+        stored_frame_bytes=stored_frame_bytes,
+        autoeth=autoeth,
+        can=can,
     )
     count = decoder.convert_file(str(pcap), realtime=True)
     decoder.flush()

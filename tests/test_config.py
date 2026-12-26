@@ -77,6 +77,83 @@ class TestSchemaDefaults:
         assert "Dropped N kernel / M agent" in description
 
 
+def device(host: str = "edge-1", *interfaces: dict, **settings) -> dict:
+    return {
+        "remote_host": host,
+        "interfaces": list(interfaces) or [{"interface": "eth0"}],
+        **settings,
+    }
+
+
+class TestRemoteDevices:
+    def test_a_hosts_interfaces_parse_after_the_local_ones_with_its_settings(self, tmp_path: Path):
+        host = device(
+            "edge-1", {"interface": "eth0"}, {"interface": "can0", "filter": "arp"}, sudo=True
+        )
+        config = load(
+            tmp_path, {"interfaces": [{"interface": "en0"}], "advanced": {"remote_devices": [host]}}
+        )
+        local, eth, can = parse_interfaces(config)
+        assert local.remote is None and local.name == "en0"
+        assert (eth.name, eth.label, can.name) == ("edge-1-eth0", "edge-1:eth0", "edge-1-can0")
+        assert (
+            eth.remote.ssh_port,
+            eth.remote.ssh_host_key_policy,
+            eth.remote.sudo,
+            eth.remote.filter,
+        ) == (
+            22,
+            "auto",
+            True,
+            None,
+        )
+        assert (can.remote.sudo, can.remote.filter) == (True, "arp")
+
+    def test_remote_devices_alone_are_a_capture(self):
+        [remote] = parse_interfaces({"advanced": {"remote_devices": [device()]}})
+        assert remote.label == "edge-1:eth0"
+
+    @pytest.mark.parametrize(
+        ("entry", "missing"),
+        [
+            ({"interfaces": [{"interface": "eth0"}]}, "remote_host"),
+            ({"remote_host": "edge-1"}, "interfaces"),
+            ({"remote_host": "edge-1", "interfaces": []}, "interfaces"),
+            ({"remote_host": "edge-1", "interfaces": [{}]}, "interface"),
+        ],
+    )
+    def test_an_incomplete_remote_device_is_refused(self, tmp_path: Path, entry, missing):
+        with pytest.raises(ConfigError, match=missing):
+            parse_interfaces({"advanced": {"remote_devices": [entry]}})
+        with pytest.raises(Exception):  # noqa: B017 - the SDK's own validation error
+            load(tmp_path, {"advanced": {"remote_devices": [entry]}})
+
+    def test_the_section_is_the_packages_own(self):
+        from zelos_packet.remote_devices import REMOTE_DEVICES_SCHEMA
+
+        schema = json.loads(SCHEMA_PATH.read_text())
+        assert (
+            schema["properties"]["advanced"]["properties"]["remote_devices"]
+            == REMOTE_DEVICES_SCHEMA
+        )
+
+    def test_names_are_unique_across_local_and_every_host(self):
+        hosts = [device("edge-1"), device("edge-2")]
+        configs = parse_interfaces(
+            {"interfaces": [{"interface": "eth0"}], "advanced": {"remote_devices": hosts}}
+        )
+        assert [c.name for c in configs] == ["eth0", "edge-1-eth0", "edge-2-eth0"]
+        with pytest.raises(ConfigError, match="Duplicate capture name"):
+            parse_interfaces(
+                {
+                    "interfaces": [{"interface": "eth0"}],
+                    "advanced": {
+                        "remote_devices": [device("edge-1", {"interface": "eth0", "name": "eth0"})]
+                    },
+                }
+            )
+
+
 class TestParseInterfaces:
     def test_defaults_match_the_schema(self):
         [cfg] = parse_interfaces({"interfaces": [{"interface": "eth0"}]})

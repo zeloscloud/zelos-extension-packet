@@ -25,7 +25,7 @@ from zelos_extension_packet.capture import (
 )
 from zelos_extension_packet.converter import convert_pcap
 
-from .conftest import _udp_packet, needs_real_packet, write_pcap
+from .conftest import _udp_packet, needs_real_packet, trace_column, write_pcap
 
 FILES = Path(__file__).parent / "files"
 ARXML = FILES / "someip-demo.arxml"
@@ -87,23 +87,6 @@ class TestForwarding:
         assert decoder.kwargs["pdu_source"] is None
 
 
-def _column(trace: Path, path: str) -> list:
-    pa = pytest.importorskip("pyarrow")
-    import zelos_sdk
-
-    with zelos_sdk.TraceReader(str(trace)) as reader:
-        span = reader.time_range()
-        result = reader.query(
-            data_segment_ids=[s.id for s in reader.list_data_segments()],
-            fields=[f"*/{path}"],
-            start=span.start,
-            end=span.end,
-        )
-        table = pa.ipc.open_stream(result.to_arrow()).read_all()
-    field = path.rsplit(".", 1)[1]
-    return table.column(next(n for n in table.column_names if n.endswith(field))).to_pylist()
-
-
 class TestRealPackage:
     @needs_real_packet
     def test_convert_decodes_someip_by_arxml(self, tmp_path: Path):
@@ -132,9 +115,9 @@ class TestRealPackage:
         autoeth = parse_autoeth({"advanced": {"arxml": [str(ARXML)]}})
         assert convert_pcap(pcap, out, autoeth=autoeth)["packets"] == 52
 
-        speed = _column(out, "SOMEIP/DemoService/Status.speed")
+        speed = trace_column(out, "SOMEIP/DemoService/Status.speed")
         assert speed == pytest.approx([(1000 + 37 * i) * 0.01 for i in range(50)])
-        assert _column(out, "Packet/demo/doip.payload_type") == [1]
-        assert _column(out, "PDU/DemoPdu.rpm") == [1500]
-        assert _column(out, "PDU/DemoPdu.header_id") == [0x101]
-        assert _column(out, "PDU/DemoPdu.src_port") == [30600]
+        assert trace_column(out, "Packet/demo/doip.payload_type") == [1]
+        assert trace_column(out, "PDU/DemoPdu.rpm") == [1500]
+        assert trace_column(out, "PDU/DemoPdu.header_id") == [0x101]
+        assert trace_column(out, "PDU/DemoPdu.src_port") == [30600]

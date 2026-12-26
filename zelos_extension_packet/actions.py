@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from zelos_sdk.actions import ActionsRegistry, action
+from zelos_sdk.extensions import load_config
 
 from . import capture as capture_mod
 from . import pkg
@@ -156,6 +157,12 @@ def capture_stats(name: str | None = None) -> dict[str, Any]:
             "extension log. Restart the extension to capture again.",
             "captures": rows,
         }
+    if down := [str(r["name"]) for r in rows if r.get("connected") is False]:
+        return {
+            "status": "warning",
+            "message": f"Remote link down on {', '.join(down)}: not capturing, reconnecting.",
+            "captures": rows,
+        }
     return {"status": "success", "captures": rows}
 
 
@@ -183,12 +190,50 @@ def check_permissions(interface: str = "") -> dict[str, Any]:
     return result
 
 
+def _saved_settings() -> dict[str, Any]:
+    """The saved `advanced` settings, {} with none.
+
+    Config is at-rest state, written on Start and kept across Stop, so this
+    answers whether or not the extension is running.
+    """
+    try:
+        return (load_config() or {}).get("advanced") or {}
+    except Exception:  # no config yet, or one the schema refuses: not an error here
+        return {}
+
+
+def _files(raw: Any) -> list[str]:
+    """A saved file list without its blank rows."""
+    return [str(f) for f in raw or [] if str(f).strip()]
+
+
+@action(
+    "Convert Pcap Defaults",
+    "The convert form's starting values: the saved CAN databases, cluster and Ethernet ARXML.",
+    standalone=True,
+    read_only=True,
+    hidden=True,
+)
+@action.text("input_file", title="Capture file", required=False, default="")
+def convert_defaults(input_file: str = "") -> dict[str, Any]:
+    advanced = _saved_settings()
+    can = advanced.get("can") or {}
+    arxml = _files(advanced.get("arxml"))
+    return {
+        "database_files": _files(can.get("database_files")),
+        "cluster": str(can.get("cluster") or ""),
+        # The form's ARXML field holds one path.
+        "arxml": arxml[0] if len(arxml) == 1 else "",
+    }
+
+
 @action(
     "Convert Pcap",
     "Convert a .pcap/.pcapng file, optionally gzip or zstd compressed, to a Zelos "
     "trace (.trz). Runs without the "
     "extension running - no capture handle, no interface, no privileges, and no "
-    "agent: the trace is written straight to disk.",
+    "agent: the trace is written straight to disk. Without CAN databases given, "
+    "uses the saved ones.",
     # Decoding a multi-GB file is I/O bound; 30 minutes bounds the pathological case.
     timeout=1800.0,
     standalone=True,
@@ -220,11 +265,37 @@ def check_permissions(interface: str = "") -> dict[str, Any]:
 )
 @action.text(
     "arxml",
-    title="ARXML",
+    title="Ethernet ARXML",
     description="AUTOSAR ARXML file, or a list of them, to decode SOME/IP payloads by",
     required=False,
     default="",
     widget="file_path_picker",
+)
+@action.array(
+    "database_files",
+    # A blank row is skipped, not an error.
+    item={
+        "type": "text",
+        "title": "Database",
+        "widget": "file_path_picker",
+        "required": False,
+        "default": "",
+    },
+    title="CAN Databases (.dbc, .arxml)",
+    description=(
+        "Decode the capture's CAN frames. In precedence order: a later file wins a "
+        "message an earlier one defines differently. Empty: the CAN databases saved "
+        "in this extension's settings; with none, only raw frames are written."
+    ),
+    required=False,
+    default=[],
+)
+@action.text(
+    "cluster",
+    title="ARXML CAN Cluster",
+    description="Required when the CAN ARXML describes several CAN clusters. Empty: the saved one",
+    required=False,
+    default="",
 )
 def convert_pcap(
     input_file: str,
@@ -232,15 +303,22 @@ def convert_pcap(
     force: bool = False,
     log_frames: bool = True,
     arxml: str | list[str] = "",
+    database_files: list[str] | None = None,
+    cluster: str = "",
 ) -> dict[str, Any]:
     """Convert one capture file to .trz.
 
     Shares `converter.convert_pcap` with the `convert` CLI command, so the two
     surfaces cannot diverge. Failures raise rather than returning an error dict:
-    a standalone action's exit status is how the caller learns it failed.
+    a standalone action's exit status is how the caller learns it failed. A
+    capture cut short is not one: its partial trace comes back with a `warning`,
+    as does a trace whose CAN frames matched none of the databases.
+
+    CAN rows land under the saved CAN prefix. Without `database_files`, the
+    saved databases and cluster apply.
     """
+    from .converter import _is_truncated, resolve_output
     from .converter import convert_pcap as _convert
-    from .converter import resolve_output
 
     source = Path(input_file).expanduser()
     if not source.is_file():
@@ -248,12 +326,36 @@ def convert_pcap(
     autoeth = capture_mod.parse_autoeth(
         {"advanced": {"arxml": [arxml] if isinstance(arxml, str) else list(arxml)}}
     )
+    saved = _saved_settings().get("can") or {}
+    supplied = _files(database_files)
+    can = capture_mod.parse_can(
+        {
+            "advanced": {
+                "can": {
+                    **saved,
+                    "database_files": supplied or saved.get("database_files"),
+                    "cluster": cluster.strip() or (None if supplied else saved.get("cluster")),
+                }
+            }
+        }
+    )
     destination = resolve_output(
         source,
         Path(output_file).expanduser() if output_file.strip() else None,
         overwrite=force,
     )
-    return _convert(source, destination, log_frames=log_frames, autoeth=autoeth)
+    try:
+        return _convert(source, destination, log_frames=log_frames, autoeth=autoeth, can=can)
+    except Exception as exc:
+        if not _is_truncated(exc):
+            raise
+        # Every packet before the damage is in the trace: a usable result, with the reason.
+        return {
+            "status": "truncated",
+            "input_file": str(source),
+            "output_file": str(destination),
+            "warning": f"{source.name} is incomplete: {exc.__cause__ or exc}",
+        }
 
 
 def register_actions(registry: ActionsRegistry) -> list[str]:
