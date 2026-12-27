@@ -117,9 +117,9 @@ manifest name in lowercase with every other run of characters turned into one hy
 `[package] paths`. With an agent runtime it also holds `pyproject.toml`, `uv.lock` and
 `actions.json`, the list of actions that run while the extension is stopped.
 
-`auto_config`, `list_interfaces` and `convert_pcap` are declared `standalone=True`, so they run
-with the extension stopped. `zelos extensions package` writes them into `actions.json`, which ships
-in the archive and is never committed.
+`auto_config`, `list_interfaces`, `convert_pcap` and `convert_defaults` are declared
+`standalone=True`, so they run with the extension stopped. `zelos extensions package` writes them
+into `actions.json`, which ships in the archive and is never committed.
 
 ## Release
 

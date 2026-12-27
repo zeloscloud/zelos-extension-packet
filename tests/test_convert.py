@@ -162,3 +162,19 @@ class TestRealPackage:
             convert_pcap(cut, tmp_path / "cut.trz")
 
         assert (tmp_path / "cut.trz").exists()
+
+    @needs_real_packet
+    def test_the_action_returns_a_truncated_capture_with_a_warning(
+        self, sample_pcap: Path, tmp_path: Path
+    ):
+        from zelos_extension_packet import actions
+
+        packed = gzip.compress(sample_pcap.read_bytes())
+        cut = tmp_path / "cut.pcap.gz"
+        cut.write_bytes(packed[: len(packed) - 4])
+
+        result = actions.convert_pcap(input_file=str(cut), output_file=str(tmp_path / "cut.trz"))
+
+        assert result["output_file"] == str(tmp_path / "cut.trz")
+        assert "cut.pcap.gz is incomplete" in result["warning"]
+        assert (tmp_path / "cut.trz").exists()

@@ -25,6 +25,14 @@ targets = ["linux-x86_64", "linux-aarch64", "darwin-arm64", "windows-x86_64"]
 [agent.stop]
 grace_seconds = 15
 
+[[agent.converters]]
+id = "pcap"
+name = "Packet capture"
+description = "Decode every packet and protocol in a capture"
+files = [".pcap", ".pcapng", ".pcap.gz", ".pcapng.gz", ".pcap.zst", ".pcapng.zst"]
+action = "convert_pcap"
+defaults = "convert_defaults"
+
 [[app.panels]]
 id = "packet-list"
 name = "Packet List"
