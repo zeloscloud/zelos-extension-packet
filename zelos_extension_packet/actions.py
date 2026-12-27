@@ -266,10 +266,14 @@ def convert_defaults(input_file: str = "") -> dict[str, Any]:
 @action.text(
     "arxml",
     title="Ethernet ARXML",
-    description="AUTOSAR ARXML file, or a list of them, to decode SOME/IP payloads by",
+    description=(
+        "AUTOSAR ARXML file, or a list of them, to decode SOME/IP payloads by. "
+        "A CAN database goes under CAN Databases."
+    ),
     required=False,
     default="",
     widget="file_path_picker",
+    ui_options={"accept": ".arxml"},
 )
 @action.array(
     "database_files",
@@ -278,6 +282,7 @@ def convert_defaults(input_file: str = "") -> dict[str, Any]:
         "type": "text",
         "title": "Database",
         "widget": "file_path_picker",
+        "ui_options": {"accept": ".dbc,.arxml"},
         "required": False,
         "default": "",
     },

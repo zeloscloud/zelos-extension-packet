@@ -69,6 +69,12 @@ class TestConfig:
         with pytest.raises(ConfigError, match="ARXML file not found"):
             parse_autoeth({"advanced": {"arxml": [str(tmp_path / "gone.arxml")]}})
 
+    def test_a_dbc_as_ethernet_arxml_names_where_it_belongs(self, tmp_path: Path):
+        dbc = tmp_path / "bus.DBC"
+        dbc.write_text('VERSION ""\n')
+        with pytest.raises(ConfigError, match="bus.DBC is a DBC.*CAN database"):
+            parse_autoeth({"advanced": {"arxml": [str(dbc)]}})
+
 
 class TestForwarding:
     def test_capture_and_decoder_get_the_same_knobs(self, fake_packet):

@@ -217,11 +217,25 @@ def _resolve_file(raw: str | Path, what: str) -> Path:
     return path
 
 
+def _ethernet_arxml(raw: str | Path) -> Path:
+    """An Ethernet ARXML file. A DBC is named as what it is: the parser's own
+    error does not say where the file belongs."""
+    if Path(raw).suffix.lower() == ".dbc":
+        raise ConfigError(
+            f"{Path(raw).name} is a DBC, which decodes CAN frames: "
+            "give it as a CAN database, not as Ethernet ARXML."
+        )
+    return _resolve_file(raw, "ARXML file")
+
+
 def parse_autoeth(config: dict) -> AutoEthConfig:
     """`advanced.someip`, `advanced.doip` and `advanced.arxml` as an :class:`AutoEthConfig`.
 
     `.get` with a default, not `or`: an explicit null port turns that dissector
     off and must survive.
+
+    Raises:
+        ConfigError: an ARXML file does not exist, or is a DBC.
     """
     advanced = config.get("advanced") or {}
     someip = advanced.get("someip") or {}
@@ -230,11 +244,7 @@ def parse_autoeth(config: dict) -> AutoEthConfig:
         sd_port=someip.get("sd_port", DEFAULT_SOMEIP_SD_PORT),
         someip_ports=tuple(int(p) for p in someip.get("ports") or []),
         doip_port=doip.get("port", DEFAULT_DOIP_PORT),
-        arxml=tuple(
-            str(_resolve_file(p, "ARXML file"))
-            for p in advanced.get("arxml") or []
-            if str(p).strip()
-        ),
+        arxml=tuple(str(_ethernet_arxml(p)) for p in advanced.get("arxml") or [] if str(p).strip()),
     )
 
 
