@@ -263,18 +263,6 @@ def convert_defaults(input_file: str = "") -> dict[str, Any]:
     default=True,
     widget="toggle",
 )
-@action.text(
-    "arxml",
-    title="Ethernet ARXML",
-    description=(
-        "AUTOSAR ARXML file, or a list of them, to decode SOME/IP payloads by. "
-        "A CAN database goes under CAN Databases."
-    ),
-    required=False,
-    default="",
-    widget="file_path_picker",
-    ui_options={"accept": ".arxml"},
-)
 @action.array(
     "database_files",
     # A blank row is skipped, not an error.
@@ -301,6 +289,18 @@ def convert_defaults(input_file: str = "") -> dict[str, Any]:
     description="Required when the CAN ARXML describes several CAN clusters. Empty: the saved one",
     required=False,
     default="",
+)
+@action.text(
+    "arxml",
+    title="Ethernet ARXML",
+    description=(
+        "AUTOSAR ARXML file, or a list of them, to decode SOME/IP payloads by. "
+        "A CAN database goes under CAN Databases."
+    ),
+    required=False,
+    default="",
+    widget="file_path_picker",
+    ui_options={"accept": ".arxml"},
 )
 def convert_pcap(
     input_file: str,
